@@ -1,1 +1,1 @@
-Full NodeSeek/DeepFlood check-in flow through WARP: 2026-11-18, attempt 3.
+NodeSeek/DeepFlood check-in with WARP tunnel recovery: 2026-11-29.

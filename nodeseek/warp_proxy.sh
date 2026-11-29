@@ -10,7 +10,7 @@ cd "$project_root"
 runtime="$project_root/.cache/nodeseek/warp"
 
 # Validate existing symlinks as well as not-yet-created output paths before writing.
-for name in '' wgcf wireproxy wireproxy.tar.gz wgcf-account.toml wgcf-profile.conf \
+for name in '' wgcf wireproxy wireproxy.tar.gz wgcf-account.toml wgcf-profile.conf wgcf-active.conf \
     wireproxy.conf register.log generate.log wireproxy.log wireproxy.pid
 do
     target="$(realpath -m -- "$runtime/${name}")"
@@ -31,6 +31,15 @@ stop_proxy() {
             if [[ "$executable" == "$runtime/wireproxy" ]]
             then
                 kill "$pid" 2>/dev/null || true
+                # A reconnect must not race the old process for the SOCKS port.
+                for attempt in {1..20}; do
+                    kill -0 "$pid" 2>/dev/null || break
+                    sleep 0.1
+                done
+                if [[ "$(readlink -f -- "/proc/$pid/exe" || true)" == "$runtime/wireproxy" ]]; then
+                    kill -KILL "$pid" 2>/dev/null || true
+                fi
+                wait "$pid" 2>/dev/null || true
             fi
         fi
         rm -f -- "$runtime/wireproxy.pid"
@@ -80,19 +89,19 @@ then
     if ! timeout 90 "$runtime/wgcf" --config "$runtime/wgcf-account.toml" \
         register --accept-tos > "$runtime/register.log" 2>&1
     then
-        printf 'WARP registration failed or timed out; private logs are not published.\n' >&2
+        printf '::error title=WARP registration::Registration failed or timed out; private logs are not published.\n' >&2
         exit 1
     fi
 fi
 if ! timeout 60 "$runtime/wgcf" --config "$runtime/wgcf-account.toml" generate \
     --profile "$runtime/wgcf-profile.conf" --keepalive 25 > "$runtime/generate.log" 2>&1
 then
-    printf 'WARP profile generation failed or timed out; private logs are not published.\n' >&2
+    printf '::error title=WARP profile::Profile generation failed or timed out; private logs are not published.\n' >&2
     exit 1
 fi
 chmod 600 "$runtime/wgcf-account.toml" "$runtime/wgcf-profile.conf"
 printf 'WGConfig = %s\n\n[Socks5]\nBindAddress = 127.0.0.1:40000\n\n[Resolve]\nResolveStrategy = ipv4\n' \
-    "$runtime/wgcf-profile.conf" > "$runtime/wireproxy.conf"
+    "$runtime/wgcf-active.conf" > "$runtime/wireproxy.conf"
 
 trace_url='https://www.cloudflare.com/cdn-cgi/trace'
 direct="$(curl --fail --silent --show-error --connect-timeout 5 --max-time 10 \
@@ -100,27 +109,6 @@ direct="$(curl --fail --silent --show-error --connect-timeout 5 --max-time 10 \
 printf 'Runner direct route (only public trace fields):\n'
 printf '%s\n' "$direct" | grep -E '^(ip=[0-9a-fA-F:.]+|warp=(off|on|plus)|colo=[A-Z]{3})$' || true
 
-"$runtime/wireproxy" -c "$runtime/wireproxy.conf" > "$runtime/wireproxy.log" 2>&1 &
-proxy_pid="$!"
-printf '%s\n' "$proxy_pid" > "$runtime/wireproxy.pid"
-
-for attempt in {1..12}
-do
-    if ! kill -0 "$proxy_pid" 2>/dev/null
-    then
-        printf 'The owned WARP proxy process exited before readiness verification.\n' >&2
-        exit 1
-    fi
-    trace="$(curl --fail --silent --show-error --connect-timeout 5 --max-time 10 \
-        --proxy socks5h://127.0.0.1:40000 --noproxy '' "$trace_url" 2>/dev/null || true)"
-    if printf '%s\n' "$trace" | grep -qE '^warp=(on|plus)$'
-    then
-        printf 'WARP SOCKS5 proxy verified:\n'
-        printf '%s\n' "$trace" | grep -E '^(ip=[0-9a-fA-F:.]+|warp=(on|plus)|colo=[A-Z]{3})$'
-        trap - EXIT
-        exit 0
-    fi
-    sleep 3
-done
-printf 'WARP did not become usable; refusing to silently fall back to the runner IP.\n' >&2
-exit 1
+# Retry the tunnel, not account creation or the check-in transaction.
+python3 -B "$project_root/nodeseek/warp_tunnel.py"
+trap - EXIT

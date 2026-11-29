@@ -44,6 +44,10 @@ NodeSeek / DeepFlood 的 Actions 默认使用项目内的用户态 WARP SOCKS5 �
 
 日志会分别验证 `WARP SOCKS5 proxy verified` 和各浏览器的 `浏览器 WARP 验证通过 (warp=on/plus)`，后者用于防止“curl 已换出口，浏览器却仍然直连”。内置 WARP 建连或浏览器验证失败会报错停止对应站点签到，不会静默回退到原 IP。配置自备 `NS_PROXY` 时 NodeSeek/DeepFlood 使用自备代理；LinuxSB 独立选择直连、`LINUXSB_WARP` 或 `LINUXSB_PROXY`。出口验证通过不代表站点或账号页面可用，最终以各站的实际领取结果和概览读取为准。
 
+隧道暂时不可用时，脚本会关闭本次代理进程，复用同一份 WARP 账号依次尝试原端口及 Cloudflare 支持的 UDP `500`、`1701`、`4500` 备用端口，每个端口最多探测 6 次。探测交替使用域名和 IP 形式的 HTTPS trace，减少 DNS 故障导致的误判；只有收到 `warp=on/plus` 才放行签到。失败日志只公开阶段、端口和错误类型，不公开密钥或原始私有日志，也不会重新提交签到。
+
+WARP 启动失败或离线回归失败导致签到步骤被跳过时，工作流会通过现有 `NODESEEK_` 通知渠道（未配置则回退全局渠道）报告“每日任务未执行”并附运行链接。只读验证和 LinuxSB 专用运行不发送这条通知；自备代理或明确关闭 WARP 的 NodeSeek 不会被 LinuxSB 的 WARP 故障阻断。
+
 Cloudflare 挑战超时不等于账号封禁，也不能单凭它认定 Cookie 过期。脚本区分挑战超时、明确的 IP/WAF 拦截和登录失效，不再反复在同一个挑战页尝试 Cookie 注入。WARP 可用于替换 Actions 出口，但不能保证绕过所有风控，也不能修复失效 Cookie 或账号限制。
 
 需要关闭 NodeSeek/DeepFlood 的内置 WARP 时，在 Settings -> Secrets and variables -> Actions -> Variables 添加 `NS_WARP=false` 即可，无需重新获取 Cookie。LinuxSB 的 `LINUXSB_WARP` 独立控制，默认关闭。自备 NodeSeek/DeepFlood 代理则配置 Secret `NS_PROXY`。
