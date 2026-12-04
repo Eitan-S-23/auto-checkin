@@ -72,3 +72,8 @@ jobs:
         run: |
           xvfb-run -a --error-file=/dev/stderr python -B -m unittest discover -s panels -p 'test_*.py'
           python -B -m unittest discover -s nodeseek -p 'test_notify.py'
+      - name: Classify Railgun email field without disclosing values
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        run: python -B panels/diagnose_railgun_config.py
+        env:
+          RAILGUN_ACCOUNTS_JSON: ${{ secrets.RAILGUN_ACCOUNTS_JSON }}
