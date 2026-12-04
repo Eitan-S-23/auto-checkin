@@ -34,6 +34,7 @@ jobs:
         working-directory: ${{ github.workspace }}
     env:
       PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUNBUFFERED: '1'
       PYTHONIOENCODING: utf-8
       PYTHONPATH: ${{ github.workspace }}/.cache/panels/deps
       PIP_CACHE_DIR: ${{ github.workspace }}/.cache/panels/pip
@@ -47,6 +48,7 @@ jobs:
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.cache/panels/browsers
       GLADOS_RUNTIME_DIR: ${{ github.workspace }}/.cache/panels
       GLADOS_BROWSER_CHECKIN: ${{ vars.GLADOS_BROWSER_CHECKIN || '1' }}
+      RAILGUN_ACCOUNTS_CONFIGURED: ${{ secrets.RAILGUN_ACCOUNTS_JSON != '' }}
       GLADOS_BROWSER_REQUIRED: ${{ secrets.GLADOS_ACCOUNTS_JSON != '' && (inputs.verify_only || (!inputs.diagnose_only && (vars.GLADOS_BROWSER_CHECKIN || '1') != '0' && (vars.GLADOS_BROWSER_CHECKIN || '1') != 'false')) }}
       GLADOS_EMAIL_RECOVERY_ENABLED: ${{ secrets.GLADOS_COOKIE_STORE_KEY != '' && ((secrets.GLADOS_QQ_ADDRESS != '' && secrets.GLADOS_QQ_AUTH_CODE != '') || (secrets.GLADOS_QQ_ADDRESS == '' && secrets.GLADOS_QQ_AUTH_CODE == '' && secrets.GLADOS_GMAIL_ADDRESS != '' && secrets.GLADOS_GMAIL_APP_PASSWORD != '')) }}
       GLADOS_MANUAL_SESSION_CACHE: ${{ vars.GLADOS_MANUAL_SESSION_CACHE || '1' }}
@@ -89,8 +91,8 @@ jobs:
           GLADOS_BROWSER_TEST_HEADLESS: '0'
           GLADOS_MANUAL_SESSION_CACHE: '0'
 
-      - name: Restore encrypted GLaDOS sessions
-        if: ${{ env.GLADOS_BROWSER_REQUIRED == 'true' && (env.GLADOS_EMAIL_RECOVERY_ENABLED == 'true' || env.GLADOS_MANUAL_SESSION_CACHE == '1' || env.GLADOS_MANUAL_SESSION_CACHE == 'true') && !inputs.diagnose_only }}
+      - name: Restore encrypted panel sessions
+        if: ${{ !inputs.diagnose_only && ((env.GLADOS_BROWSER_REQUIRED == 'true' && (env.GLADOS_EMAIL_RECOVERY_ENABLED == 'true' || env.GLADOS_MANUAL_SESSION_CACHE == '1' || env.GLADOS_MANUAL_SESSION_CACHE == 'true')) || (env.RAILGUN_ACCOUNTS_CONFIGURED == 'true' && env.GLADOS_EMAIL_RECOVERY_ENABLED == 'true' && !inputs.verify_only)) }}
         uses: actions/cache/restore@v4
         with:
           path: .cache/panels/sessions.enc
@@ -215,8 +217,8 @@ jobs:
           RAILGUN_GOTIFY_TOKEN: ${{ secrets.RAILGUN_GOTIFY_TOKEN }}
           RAILGUN_GOTIFY_PRIORITY: ${{ secrets.RAILGUN_GOTIFY_PRIORITY }}
 
-      - name: Save encrypted GLaDOS sessions
-        if: ${{ always() && env.GLADOS_BROWSER_REQUIRED == 'true' && (env.GLADOS_EMAIL_RECOVERY_ENABLED == 'true' || env.GLADOS_MANUAL_SESSION_CACHE == '1' || env.GLADOS_MANUAL_SESSION_CACHE == 'true') && !inputs.diagnose_only && !inputs.verify_only && hashFiles('.cache/panels/sessions.enc') != '' }}
+      - name: Save encrypted panel sessions
+        if: ${{ always() && !inputs.diagnose_only && !inputs.verify_only && ((env.GLADOS_BROWSER_REQUIRED == 'true' && (env.GLADOS_EMAIL_RECOVERY_ENABLED == 'true' || env.GLADOS_MANUAL_SESSION_CACHE == '1' || env.GLADOS_MANUAL_SESSION_CACHE == 'true')) || (env.RAILGUN_ACCOUNTS_CONFIGURED == 'true' && env.GLADOS_EMAIL_RECOVERY_ENABLED == 'true')) && hashFiles('.cache/panels/sessions.enc') != '' }}
         uses: actions/cache/save@v4
         with:
           path: .cache/panels/sessions.enc

@@ -118,7 +118,7 @@ gld:sess=REPLACE_WITH_SESSION; gld:sess.sig=REPLACE_WITH_SIGNATURE
 
 运行 **Actions → glados-manual-login → Run workflow**，`account` 填账号序号。只有修改 `.github/glados-manual-login.trigger` 并使用包含 `[glados-manual-login]` 的提交说明推送到 `main`，才会通过 SSH 推送入口触发；普通提交和回码文件更新不触发签到。与正式面板任务共用并发组。
 
-发码成功后只上传 `glados-manual-challenge-<run>-<attempt>` 公钥 artifact，不上传验证码、Cookie、私钥或浏览器截图。接码等待最多 10 分钟。人工处理端使用该公钥，在本机通过 `panels/glados_manual.py encrypt --challenge-base64 <公钥描述的Base64>` 从标准输入读取六位验证码，再将输出的密文 JSON 写入 `.github/glados-manual.reply.json` 并推送。不得把明文验证码放进 workflow inputs、提交、日志或 artifact。密文绑定运行 ID、尝试次数、账号序号和随机 challenge，旧回码不会在新运行中使用。
+发码成功后只上传 `glados-manual-challenge-<run>-<attempt>` 公钥 artifact，不上传验证码、Cookie、私钥或浏览器截图。接码等待最多 10 分钟。人工处理端使用该公钥，在本机通过 `panels/glados_manual.py encrypt --challenge-base64 <公钥描述的Base64>` 从标准输入读取原样的数字验证码（位数可变，保留前导零），再将输出的密文 JSON 写入 `.github/glados-manual.reply.json` 并推送。不得把明文验证码放进 workflow inputs、提交、日志或 artifact。密文绑定运行 ID、尝试次数、账号序号和随机 challenge，旧回码不会在新运行中使用。
 
 正常工作流默认启用 `GLADOS_MANUAL_SESSION_CACHE=1`，可以在 Variables 设为 `0` 禁用。会话仍仅保存为 `.cache/panels/sessions.enc` 的 Fernet 密文并通过 Actions cache 复用；有 `GLADOS_COOKIE_STORE_KEY` 时优先使用，否则从现有账号 Secret 内的高熵会话签名按 HKDF-SHA256 派生固定密钥，不从公开邮箱或备注派生。无需为此配置中转邮箱或额外 PAT，但改变原 Cookie Secret 会使派生密钥变化，需要重新建立缓存。缓存不能代替有效登录，会话失效时仍需人工恢复。
 
@@ -129,18 +129,18 @@ gld:sess=REPLACE_WITH_SESSION; gld:sess.sig=REPLACE_WITH_SIGNATURE
 选一个专用 QQ 邮箱接收各账号的 GLaDOS 验证邮件。脚本通过 `imap.qq.com:993` 使用 TLS 和 QQ 邮箱授权码读取中转邮箱；原 Gmail 账号只执行网页上设置的自动转发，不需要 Google 密码、应用专用密码、自有域名或额外接码 API。
 
 1. 在中转 QQ 邮箱的 **设置 → 账户** 中开启 IMAP 服务，完成安全验证并生成授权码。填写 QQ 邮箱授权码，不要填 QQ 登录密码。支持 `qq.com`、`foxmail.com`、`vip.qq.com` 地址。
-2. 在每个 GLaDOS 登录邮箱设置自动转发规则，只转发 GLaDOS 验证邮件到中转邮箱。Gmail 需要先添加转发地址、在 QQ 邮箱确认验证邮件，再创建对应的过滤器。邮件必须保留原始收件人；不要使用改写发件人、收件人和正文的手动转发。
+2. 在每个 GLaDOS / Railgun 登录邮箱设置自动转发规则，将两站的验证邮件转发到同一中转邮箱。Gmail 需要先添加转发地址、在 QQ 邮箱确认验证邮件，再创建对应的过滤器。邮件必须保留原始收件人；不要使用改写发件人、收件人和正文的手动转发。
 3. 打开仓库 **Settings → Secrets and variables → Actions → New repository secret**，配置下面三项。授权码和加密密钥只放在 Secrets，不写进 Variables、账号 JSON、提交或日志。
-4. `GLADOS_ACCOUNTS_JSON` 中每个账号的 `email` 继续填写它自己的 **GLaDOS 登录邮箱**，不要全部改成中转 QQ 邮箱。保留现有 Cookie；启用完整恢复配置后也允许 `"cookie": ""`，在首次运行接码登录。
+4. `GLADOS_ACCOUNTS_JSON` / `RAILGUN_ACCOUNTS_JSON` 中每个账号的 `email` 继续填写它自己的 **对应站点登录邮箱**，不要全部改成中转 QQ 邮箱。保留现有 Cookie；启用完整恢复配置后也允许 `"cookie": ""`，在首次运行接码登录。
 5. 合并代码并完成上述配置后，运行 **Actions → panels-checkin → Run workflow**，保持 `diagnose_only` 和 `verify_only` 均未勾选，才能验证自动接码和登录。两个诊断模式都不会读取邮箱或发送验证码。工作流会执行已配置的 GLaDOS/Railgun 签到及通知；之后按现有每 8 小时计划运行。
 
 | Secret | 用途 |
 |---|---|
-| `GLADOS_QQ_ADDRESS` | 接收各账号验证码的专用 QQ 中转邮箱地址。 |
+| `GLADOS_QQ_ADDRESS` | 接收两站各账号验证码的专用 QQ 中转邮箱地址。 |
 | `GLADOS_QQ_AUTH_CODE` | 上述 QQ 邮箱开启 IMAP 后生成的授权码。 |
 | `GLADOS_COOKIE_STORE_KEY` | 固定 Fernet 密钥，用于加密会话缓存；保持不变才能复用旧缓存。 |
 
-任意一个 QQ 凭据非空时选择 QQ；如果另一项或缓存密钥缺失，明确报错，不回退连接 Gmail。QQ IMAP 连接或认证失败时不会向 GLaDOS 发送验证码。服务端支持 IMAP ID 时发送固定客户端名称和版本，不包含邮箱地址或授权码。
+任意一个 QQ 凭据非空时选择 QQ；如果另一项或缓存密钥缺失，明确报错，不回退连接 Gmail。QQ IMAP 连接或认证失败时不会向任一站点发送验证码。两站共用上述三项 `GLADOS_` 前缀的 Secrets，Railgun 无需重复配置。服务端支持 IMAP ID 时发送固定客户端名称和版本，不包含邮箱地址或授权码。
 
 可以使用已安装的 `cryptography` 在本地生成 Fernet 密钥，将结果直接存入 Secret，不提交代码或粘贴到 Issue：
 
@@ -148,15 +148,15 @@ gld:sess=REPLACE_WITH_SESSION; gld:sess.sig=REPLACE_WITH_SIGNATURE
 python -B -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode('ascii'))"
 ```
 
-中转邮件必须保留原收件人 `To`、`X-Original-To` 或 `X-Gm-Original-To`。脚本核对目标账号、发送者、邮件时间和新 UID，拒绝旧验证码、其他账号或多个不同验证码，不猜测。默认允许发送者域名为 `glados.network`、`glados.cloud`、`glados.one`；如官方发送地址改变，可通过 Variable `GLADOS_MAIL_SENDERS` 配置域名或完整地址，以逗号分隔。不要配置任意发送者。
+中转邮件必须保留原收件人 `To`、`X-Original-To` 或 `X-Gm-Original-To`。脚本核对目标账号、发送者、邮件时间和新 UID，拒绝旧验证码、其他账号或多个不同验证码，不猜测。GLaDOS 默认允许发送者域名为 `glados.network`、`glados.cloud`、`glados.one`；Railgun 还允许 `railgun.info`。如官方发送地址改变，可通过 Variable `GLADOS_MAIL_SENDERS` 配置域名或完整地址，以逗号分隔，此覆盖作用于两站，需同时保留两站所需域名。不要配置任意发送者。
 
-自动接码支持官方邮件中的 6 位验证码，以及紧跟 `Code`、`验证码` 或 `访问码` 标签的 5 位验证码；多个不同候选值仍会被拒绝，邮件中的有效期和年份不会作为验证码。
+自动接码按 `Code`、`验证码` 或 `访问码` 标签提取数字，位数可变并保留前导零，仅设置 128 字符的输入上限。多个不同候选值仍会被拒绝，邮件中的有效期和年份不会作为验证码。
 
 Variable `GLADOS_MAIL_WAIT_SECONDS` 默认 `120`，范围 `10` 到 `600` 秒。转发超时可适当调高，并检查 QQ 收件箱、垃圾箱和原邮箱的过滤器。IMAP 只读打开 INBOX，使用 `BODY.PEEK[]`，不删除或主动标记邮件已读；只搜索本次请求前记录的 UID 边界之后的新邮件，不从垃圾箱猜测验证码。`GLADOS_PROXY_URL` 不代理 IMAP。
 
-每轮先检查缓存/配置 Cookie 的账号身份。完整有效会话不发验证码；无会话或明确登录失效/设备拒绝时最多登录一次。本轮已登录后仍拒绝则停止。Turnstile 拒绝、网络错误、HTML、身份不符和签到提交后结果未知都不触发额外登录。登录 API 如果要求额外人工验证，脚本停止，不反复请求验证码。
+两站每轮先检查缓存/配置 Cookie 的账号身份。缓存失效但配置 Cookie 仍有效时复用配置 Cookie。完整有效会话不发验证码、不连接 QQ；无会话或明确登录失效/设备拒绝时最多登录一次。本轮已登录后仍拒绝则停止。Turnstile 拒绝、网络错误、HTML、身份不符和签到提交后结果未知都不触发额外登录。登录 API 如果要求额外人工验证，脚本停止，不反复请求验证码。
 
-会话按真实邮箱和来源域名绑定，原子写入 `.cache/panels/sessions.enc`，仅此加密文件通过 Actions cache 恢复/保存；密钥只来自 Secret。运行器缓存可能被淘汰，旧密钥无法解密时不会盲用缓存。浏览器明文临时配置在结束时清理，整个 `.cache/` 已忽略，不写回账号 Secret。换密钥后需重新建立有效会话。
+两站会话分别按真实邮箱和来源域名绑定，同一邮箱在两个站点的 Cookie 不会互相覆盖；已有旧格式缓存自动迁移，无需为升级重新登录。会话原子写入 `.cache/panels/sessions.enc`，仅此加密文件通过 Actions cache 恢复/保存；密钥只来自 Secret。运行器缓存可能被淘汰，旧密钥无法解密时不会盲用缓存。浏览器明文临时配置在结束时清理，整个 `.cache/` 已忽略，不写回账号 Secret。换密钥后需重新建立有效会话。
 
 未配置中转邮箱凭据时，仍可用有效 Cookie 签到，但不自动读取邮件恢复登录；人工接码方式及其加密缓存见上节。不应将邮箱配置缺失误报为 Cookie 自然到期。
 
@@ -273,7 +273,7 @@ GitHub 托管运行器的 `127.0.0.1` 不是你的本机；只在自己的电脑
 
 ### 请求失败重试
 
-以下策略适用于旧 HTTP 方式和浏览器成功后的辅助读请求，两个站点共用。**浏览器签到 POST 不使用这套重试策略**：提交后未知结果停止，不重新签到；邮箱登录 API 也不重试。可在 **Actions → Variables** 设置：
+以下策略适用于未启用邮箱恢复的旧 HTTP 方式和签到成功后的辅助读请求，两个站点共用。Railgun 启用邮箱恢复后，签到 POST 的网络异常、非 JSON、普通 HTTP 403 或未知结果均停止，不重放、不额外发码；只有明确会话拒绝才允许一次恢复后重试。**浏览器签到 POST 不使用这套重试策略**：提交后未知结果停止，不重新签到；邮箱登录 API 也不重试。可在 **Actions → Variables** 设置：
 
 | Variable | 默认值 | 有效范围 | 含义 |
 |---|---|---|---|

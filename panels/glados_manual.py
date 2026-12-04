@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from glados_auth import CookieStore, session_cache_key
-from glados_common import GladosError, email_address
+from glados_common import GladosError, MAIL_CODE, email_address
 from glados_runtime import PROJECT_ROOT, RuntimePaths, project_path
 
 REPLY_PATH = ".github/glados-manual.reply.json"
@@ -70,8 +70,8 @@ def identity(document):
 
 def encrypt_reply(document, code):
     expected = identity(document)
-    if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
-        raise GladosError("Verification code must contain six digits", kind="config")
+    if not isinstance(code, str) or not MAIL_CODE.fullmatch(code):
+        raise GladosError("Verification code must contain digits within the input size limit", kind="config")
     if (type(document.get("expires_at")) not in (int, float) or
             not time.time() < document["expires_at"] <= time.time() + CODE_WAIT_SECONDS + 30):
         raise GladosError("Manual code challenge has expired or has an invalid deadline", kind="auth")
@@ -112,7 +112,7 @@ class CodeChallenge:
             value = json.loads(self.key.decrypt(ciphertext, padding.OAEP(
                 mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=LABEL)))
             if (not isinstance(value, dict) or identity(value) != identity(self.document) or
-                    not isinstance(value.get("code"), str) or not re.fullmatch(r"[0-9]{6}", value["code"])):
+                    not isinstance(value.get("code"), str) or not MAIL_CODE.fullmatch(value["code"])):
                 raise ValueError
             return value["code"]
         except (KeyError, ValueError, TypeError, UnicodeError):

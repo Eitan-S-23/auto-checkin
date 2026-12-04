@@ -15,7 +15,7 @@ import time
 from urllib.parse import unquote, urlsplit
 
 from glados_common import (BROWSER_LOCALE, CHALLENGE_DELAY, CHALLENGE_SUFFIX, GladosError, ORIGINS,
-                           TURNSTILE_HOST, auth_denied, bool_setting, int_setting, turnstile_denied)
+                           MAIL_CODE, TURNSTILE_HOST, auth_denied, bool_setting, int_setting, turnstile_denied)
 from glados_runtime import PROJECT_ROOT, RunLock, RuntimePaths, project_path
 
 TOKEN_READY = """() => {
@@ -348,8 +348,8 @@ class NativeBrowser:
             if sent.get("captcha_required") or type(sent.get("code")) is not int or sent["code"] != 0:
                 raise GladosError("Email authorization refused or requires additional manual verification", kind="auth")
             code = code_provider()
-            if not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code):
-                raise GladosError("Manual verification code must contain six digits", kind="auth")
+            if not isinstance(code, str) or not MAIL_CODE.fullmatch(code):
+                raise GladosError("Manual verification code must contain digits within the input size limit", kind="auth")
             logged_in = request("/api/login", {"method": "email", "site": "glados.network",
                                               "email": email, "mailcode": code})
             code = None

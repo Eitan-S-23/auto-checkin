@@ -3,6 +3,8 @@ import os
 import re
 
 ORIGINS = ("https://glados.cloud", "https://glados.rocks", "https://glados.network")
+SESSION_ORIGINS = (*ORIGINS, "https://railgun.info")
+MAIL_CODE = re.compile(r"[0-9]{1,128}")
 TURNSTILE_HOST = "challenges.cloudflare.com"
 CHALLENGE_SUFFIX = ".glados-observe-v1"
 CHALLENGE_DELAY = 2.7

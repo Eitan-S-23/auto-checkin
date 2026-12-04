@@ -93,9 +93,14 @@ class EncryptedCodeTests(unittest.TestCase):
         envelope = encrypt_reply(self.challenge.document, "123456")
         with self.assertRaises(GladosError):
             self.challenge.decrypt({**envelope, "ciphertext": "invalid"})
-        for value in ("", "12345", "1234567", "code123456", "12 3456"):
+        for value in ("", "code123456", "12 3456", "9" * 129):
             with self.subTest(value=value), self.assertRaises(GladosError):
                 encrypt_reply(self.challenge.document, value)
+
+    def test_variable_length_code_roundtrip_preserves_leading_zeroes(self):
+        for code in ("1", "00123", "1234567", "0" * 128):
+            with self.subTest(length=len(code)):
+                self.assertEqual(self.challenge.decrypt(encrypt_reply(self.challenge.document, code)), code)
 
     def test_expired_or_invalid_public_challenge_is_rejected(self):
         for field, value in (("expires_at", time.time() - 1), ("expires_at", True),
