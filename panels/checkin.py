@@ -744,6 +744,16 @@ def sign(panel, cookie, client=None):
         return f"请求异常: {type(e).__name__}"
 
 
+def configured_account_email(account):
+    """Legacy account labels still work with their configured Cookie."""
+    if not isinstance(account, dict):
+        return None
+    try:
+        return email_address(account.get("email", ""))
+    except GladosError:
+        return None
+
+
 def process_account(panel, account, diagnostic=False, *, recovery=None, store=None):
     if not isinstance(account, dict):
         return AccountResult(False, "账号配置项必须是 JSON 对象")
@@ -756,7 +766,9 @@ def process_account(panel, account, diagnostic=False, *, recovery=None, store=No
     message, days, traffic, points = "未执行签到", "未获取", "未获取", "未获取"
     client = None
     try:
-        expected_email = email_address(account.get("email", "")) if recovery is not None else None
+        expected_email = configured_account_email(account) if recovery is not None else None
+        if recovery is not None and expected_email is None and not cookie:
+            return AccountResult(False, "无可用 Cookie；请提供 Cookie，或将 email 配置为真实登录邮箱以启用自动恢复")
         with AccountClient(panel, cookie, account.get("user_agent"),
                            account.get("impersonate", "").strip() if account.get("impersonate") else None,
                            allow_empty_cookie=recovery is not None and not diagnostic) as client:
@@ -769,6 +781,22 @@ def process_account(panel, account, diagnostic=False, *, recovery=None, store=No
             if not diagnostic:
                 if recovery is None:
                     message = sign(panel, cookie, client=client)
+                elif expected_email is None:
+                    # A display label cannot bind an encrypted session or receive mail.
+                    # Keep the existing Cookie usable, with no replay of a failed POST.
+                    print(f"[{panel['name']}] email 未配置为真实登录邮箱；仅使用配置 Cookie，自动接码和加密缓存未启用")
+                    denied_message = "配置的 Cookie 已被拒绝；请更新 Cookie，或将 email 配置为真实登录邮箱以启用自动恢复"
+                    try:
+                        check_account_status(panel, cookie, client=client)
+                    except PanelRequestError as error:
+                        if error.kind in ("auth", "device"):
+                            raise PanelRequestError(denied_message, kind=error.kind) from None
+                        raise
+                    print(f"[{panel['name']}] Validated configured Cookie reused; email recovery disabled for this account")
+                    reply = recovery.checkin(client)
+                    if auth_denied(reply):
+                        raise PanelRequestError(denied_message, kind="auth")
+                    message = parse_checkin_reply(client.panel, reply, client)
                 else:
                     logged_in = recovery.prepare(client, expected_email)
                     reply = recovery.checkin(client)
@@ -946,7 +974,7 @@ def collect_accounts(panel, accounts, title, diagnostic=False, *, browser=None, 
         msg_list.append(f"🎯 积分：{result.points}")
         msg_list.append(f"📶 流量已用：{result.traffic} GB")
         if result.cookie_updated:
-            if store is not None:
+            if store is not None and configured_account_email(acc) is not None:
                 msg_list.append("会话 Cookie 有变化；仅使用项目内加密缓存，不写回 Secret")
                 print(f"[{panel['name']}] 账号{idx}: 会话使用项目内加密缓存，不写回 Secret")
             else:
