@@ -65,6 +65,7 @@ PANELS = [
         "notify_scope": "GLADOS",
         "checkin_challenge": True,
         "proxy_env": "GLADOS_PROXY_URL",
+        "auth_site": "glados.network",
     },
     {
         "name": "Railgun",
@@ -73,6 +74,8 @@ PANELS = [
         "accounts_env": "RAILGUN_ACCOUNTS_JSON",
         "ua_env": "RAILGUN_USER_AGENT",
         "notify_scope": "RAILGUN",
+        "auth_site": "railgun.info",
+        "mail_senders": ("railgun.info", "glados.network", "glados.cloud", "glados.one"),
     },
 ]
 
@@ -694,7 +697,7 @@ def parse_checkin_reply(panel, data, client=None):
         raise PanelRequestError("签到响应格式无效，状态未知", kind="response")
     if client is not None:
         client.checkin_outcome = None
-    if panel.get("name") == "GLaDOS" and turnstile_denied(data):
+    if turnstile_denied(data):
         raise PanelRequestError(
             f"Cloudflare 验证被拒绝，不重试 [code={safe_business_code(data.get('code'))}, reason=turnstile]",
             kind="turnstile",
@@ -741,11 +744,11 @@ def sign(panel, cookie, client=None):
         return f"请求异常: {type(e).__name__}"
 
 
-def process_account(panel, account, diagnostic=False):
+def process_account(panel, account, diagnostic=False, *, recovery=None, store=None):
     if not isinstance(account, dict):
         return AccountResult(False, "账号配置项必须是 JSON 对象")
     cookie = account.get("cookie", "")
-    if not cookie:
+    if not cookie and (recovery is None or diagnostic):
         return AccountResult(False, "无Cookie，请配置完整账号凭据")
     for field in ("user_agent", "impersonate"):
         if account.get(field) is not None and not isinstance(account[field], str):
@@ -753,8 +756,10 @@ def process_account(panel, account, diagnostic=False):
     message, days, traffic, points = "未执行签到", "未获取", "未获取", "未获取"
     client = None
     try:
+        expected_email = email_address(account.get("email", "")) if recovery is not None else None
         with AccountClient(panel, cookie, account.get("user_agent"),
-                           account.get("impersonate", "").strip() if account.get("impersonate") else None) as client:
+                           account.get("impersonate", "").strip() if account.get("impersonate") else None,
+                           allow_empty_cookie=recovery is not None and not diagnostic) as client:
             source = {"account": "账号", "panel": "面板", "default": "内置默认"}[client.ua_source]
             network = "显式代理" if client.proxy_url else "默认网络"
             normalized = "；输入已规范化" if client.ua_normalized else ""
@@ -762,14 +767,28 @@ def process_account(panel, account, diagnostic=False):
             if not client.profile_exact:
                 print(f"[{panel['name']}] UA 无精确对应预设或使用显式预设；保留原 UA，不保证完整浏览器指纹一致")
             if not diagnostic:
-                message = sign(panel, cookie, client=client)
+                if recovery is None:
+                    message = sign(panel, cookie, client=client)
+                else:
+                    logged_in = recovery.prepare(client, expected_email)
+                    reply = recovery.checkin(client)
+                    if auth_denied(reply):
+                        if logged_in:
+                            raise PanelRequestError("本轮邮箱登录后仍被拒绝，不再次发送验证码或签到", kind="auth")
+                        recovery.login(client, expected_email)
+                        reply = recovery.checkin(client)
+                    if auth_denied(reply):
+                        raise PanelRequestError("本轮邮箱登录后仍被拒绝，不再次发送验证码或签到", kind="auth")
+                    message = parse_checkin_reply(client.panel, reply, client)
+                    if store is not None:
+                        store.put(expected_email, client.panel["origin"], client.cookie_values())
             days, traffic = check_account_status(panel, cookie, client=client)
             if diagnostic:
                 message = "登录状态有效（仅查询，未执行签到）"
             else:
                 points = fetch_points(panel, cookie, client=client)
         return AccountResult(True, message, days, traffic, points, client.cookie_updated, client.checkin_outcome)
-    except PanelRequestError as error:
+    except (PanelRequestError, GladosError) as error:
         failure = str(error)
     except Exception as error:
         failure = f"账号处理异常（{type(error).__name__}）"
@@ -792,7 +811,7 @@ def process_browser_account(panel, account, browser, *, recovery=None, store=Non
         label = account.get("email", "")
         expected_email = email_address(label) if recovery is not None else (
             label.strip().lower() if isinstance(label, str) and EMAIL.fullmatch(label.strip()) else None)
-        if store is not None and expected_email:
+        if store is not None and expected_email and recovery is None:
             cached = store.get(expected_email, panel["origin"])
             if cached:
                 cookie = "; ".join(f"{name}={value}" for name, value in cached.items())
@@ -878,6 +897,11 @@ def checkin_panel(panel, diagnostic=False, verify_only=False):
         enabled = panel.get("name") == "GLaDOS" and not diagnostic and (
             verify_only or bool_setting("GLADOS_BROWSER_CHECKIN", False))
         if not enabled:
+            if panel.get("name") == "Railgun" and not diagnostic:
+                settings = MailSettings.from_environment(senders=panel.get("mail_senders"))
+                if settings:
+                    store = CookieStore(settings.key, RuntimePaths())
+                    return collect_accounts(panel, accounts, title, recovery=EmailRecovery(settings, store), store=store)
             return collect_accounts(panel, accounts, title, diagnostic)
         paths = RuntimePaths()
         settings = None if verify_only else MailSettings.from_environment()
@@ -888,8 +912,8 @@ def checkin_panel(panel, diagnostic=False, verify_only=False):
             return collect_accounts(panel, accounts, title, False, browser=browser, recovery=recovery,
                                     store=store, verify_only=verify_only)
     except (PanelRequestError, GladosError) as error:
-        print(f"[GLaDOS] 浏览器任务未完成：{error}")
-        return PanelResult(title, f"浏览器任务未完成：{error}", False)
+        print(f"[{panel['name']}] 任务未完成：{error}")
+        return PanelResult(title, f"任务未完成：{error}", False)
 
 
 def collect_accounts(panel, accounts, title, diagnostic=False, *, browser=None, recovery=None, store=None,
@@ -897,7 +921,8 @@ def collect_accounts(panel, accounts, title, diagnostic=False, *, browser=None, 
     msg_list, all_success = [], True
     for idx, acc in enumerate(accounts, 1):
         email = str(acc.get("email", f"账号{idx}")) if isinstance(acc, dict) else f"账号{idx}"
-        result = process_account(panel, acc, diagnostic=diagnostic) if browser is None else process_browser_account(
+        result = process_account(panel, acc, diagnostic=diagnostic, **(
+            {"recovery": recovery, "store": store} if recovery is not None else {})) if browser is None else process_browser_account(
             panel, acc, browser, recovery=recovery, store=store, verify_only=verify_only)
         all_success = all_success and result.success
         status = "成功" if result.success else "失败"

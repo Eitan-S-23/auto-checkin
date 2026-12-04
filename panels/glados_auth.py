@@ -13,7 +13,7 @@ import ssl
 import tempfile
 import time
 
-from glados_common import (GladosError, ORIGINS, auth_denied, bool_setting, complete_session,
+from glados_common import (GladosError, MAIL_CODE, SESSION_ORIGINS, auth_denied, bool_setting, complete_session,
                            email_address, int_setting)
 from glados_runtime import RuntimePaths, project_path
 
@@ -32,7 +32,7 @@ class MailSettings:
         return {"qq": "imap.qq.com", "gmail": "imap.gmail.com"}[self.provider]
 
     @classmethod
-    def from_environment(cls):
+    def from_environment(cls, *, senders=None):
         qq_names = ("GLADOS_QQ_ADDRESS", "GLADOS_QQ_AUTH_CODE")
         gmail_names = ("GLADOS_GMAIL_ADDRESS", "GLADOS_GMAIL_APP_PASSWORD")
         # A partial QQ configuration must never silently connect to Gmail instead.
@@ -58,7 +58,7 @@ class MailSettings:
             if not os.getenv(wait_name, "").strip():
                 wait_name = "GLADOS_GMAIL_WAIT_SECONDS"
         senders = tuple(item.lower() for item in re.split(r"[\s,;]+", os.getenv(
-            sender_name, "").strip() or "glados.network,glados.cloud,glados.one"))
+            sender_name, "").strip() or ",".join(senders or ("glados.network", "glados.cloud", "glados.one"))))
         if not senders or any(not re.fullmatch(r"[A-Za-z0-9@._+-]+", item) for item in senders):
             raise GladosError(f"{sender_name} must contain sender addresses or domains", kind="config")
         return cls(address, password, key, senders, int_setting(wait_name, 120, 10, 600), provider)
@@ -114,14 +114,24 @@ class CookieStore:
                 if self.path.stat().st_size > 1024 * 1024:
                     raise ValueError
                 decoded = json.loads(self.cipher.decrypt(self.path.read_bytes()))
-                if decoded.get("version") != 1 or not isinstance(decoded.get("accounts"), dict):
+                if decoded.get("version") not in (1, 2) or not isinstance(decoded.get("accounts"), dict):
                     raise ValueError
-                self.entries = decoded["accounts"]
+                if decoded["version"] == 1:
+                    # Preserve existing GLaDOS sessions while separating sites.
+                    self.entries = {self.entry_key(email, entry["origin"]): entry
+                                    for email, entry in decoded["accounts"].items()
+                                    if isinstance(entry, dict) and entry.get("origin") in SESSION_ORIGINS}
+                else:
+                    self.entries = decoded["accounts"]
             except Exception:
                 print("[GLaDOS] Encrypted session cache unavailable; only validated sessions will be reused")
 
+    @staticmethod
+    def entry_key(email, origin):
+        return json.dumps([email, origin], separators=(",", ":"))
+
     def get(self, email, origin):
-        entry = self.entries.get(email, {})
+        entry = self.entries.get(self.entry_key(email, origin), {})
         values = entry.get("cookies") if isinstance(entry, dict) and entry.get("origin") == origin else None
         if not complete_session(values):
             return {}
@@ -133,18 +143,19 @@ class CookieStore:
 
     def put(self, email, origin, values):
         email = email_address(email)
-        if origin not in ORIGINS or not complete_session(values):
+        if origin not in SESSION_ORIGINS or not complete_session(values):
             raise GladosError("Refusing to cache an incomplete or unbound session", kind="auth")
-        self.entries[email] = {"origin": origin, "cookies": dict(values)}
+        self.entries[self.entry_key(email, origin)] = {"origin": origin, "cookies": dict(values)}
         self.save()
 
-    def remove(self, email):
-        if email in self.entries:
-            del self.entries[email]
+    def remove(self, email, origin):
+        key = self.entry_key(email, origin)
+        if key in self.entries:
+            del self.entries[key]
             self.save()
 
     def save(self):
-        plaintext = json.dumps({"version": 1, "accounts": self.entries}, separators=(",", ":")).encode("utf-8")
+        plaintext = json.dumps({"version": 2, "accounts": self.entries}, separators=(",", ":")).encode("utf-8")
         if len(plaintext) > 512 * 1024:
             raise GladosError("Encrypted session cache exceeded its size limit", kind="runtime")
         ciphertext = self.cipher.encrypt(plaintext)
@@ -219,9 +230,15 @@ def verification_code(raw, target, requested_at, senders):
                 parser.feed(part.get_content())
                 text.append("".join(parser.parts))
         content = "\n".join(text)
-        if not re.search(r"code|\u9a8c\u8bc1\u7801|\u8bbf\u95ee\u7801", content, re.I):
+        # Match the labeled value, not unrelated dates, expiry times or IDs.
+        # Preserve leading zeroes; length is variable with only an input-size cap.
+        labeled = re.findall(r"(?<![A-Za-z0-9_])(?:codes?|验证码|访问码)(?:\s+is)?\s*[:：]?\s*"
+                             r"([0-9]+(?:\s*(?:[,，/]|and\b|or\b|或|和)\s*[0-9]+)*)"
+                             r"(?![A-Za-z0-9_]|[.-][0-9]|\s+[0-9])",
+                             content, re.I)
+        codes = {value for group in labeled for value in re.findall(r"[0-9]+", group)}
+        if any(not MAIL_CODE.fullmatch(value) for value in codes):
             return None
-        codes = set(re.findall(r"(?<![A-Za-z0-9])([0-9]{6})(?![A-Za-z0-9])", content))
         return codes.pop() if len(codes) == 1 else None
     except (ValueError, TypeError, LookupError, UnicodeError, AttributeError):
         return None
@@ -315,9 +332,12 @@ class ImapInbox:
                     raise GladosError("Multiple verification codes matched; refusing to guess", kind="mail")
                 if candidates:
                     return candidates.pop()
-                time.sleep(min(5, deadline - time.monotonic()))
+                time.sleep(max(0, min(5, deadline - time.monotonic())))
         except GladosError:
             raise
+        except TimeoutError:
+            self._budget(deadline)
+            raise GladosError("IMAP verification read timed out", kind="mail") from None
         except Exception:
             raise GladosError("IMAP verification read failed", kind="mail") from None
 
@@ -350,7 +370,7 @@ class EmailRecovery:
             client.merge_cookies(response, path)
             return data
         except Exception:
-            raise GladosError("GLaDOS authentication request failed; not retried", kind="auth-request") from None
+            raise GladosError(f"{client.panel['name']} session request failed; not retried", kind="auth-request") from None
 
     def _matches(self, client, email):
         payload = self._request(client, "GET", "/api/user/status")
@@ -364,32 +384,41 @@ class EmailRecovery:
         return True
 
     def prepare(self, client, email):
+        configured = client.cookie_values()
         cached = self.store.get(email, client.panel["origin"])
-        if cached:
-            client.replace_cookie_values(cached)
-        if complete_session(client.cookie_values()) and self._matches(client, email):
-            self.store.put(email, client.panel["origin"], client.cookie_values())
-            print("[GLaDOS] Validated session reused; no verification email sent")
-            return False
+        candidates = [cached] if cached else []
+        if configured and configured != cached:
+            candidates.append(configured)
+        for values in candidates:
+            client.replace_cookie_values(values)
+            if complete_session(values) and self._matches(client, email):
+                self.store.put(email, client.panel["origin"], client.cookie_values())
+                print(f"[{client.panel['name']}] Validated session reused; no verification email sent")
+                return False
         self.login(client, email)
         return True
 
+    def checkin(self, client):
+        """One HTTP submission; an unknown outcome is never replayed."""
+        return self._request(client, "POST", "/api/user/checkin", {"token": client.panel["token"]})
+
     def login(self, client, email):
-        self.store.remove(email)
+        self.store.remove(email, client.panel["origin"])
         client.replace_cookie_values({})
+        site = client.panel.get("auth_site", "glados.network")
         with ImapInbox(self.settings) as inbox:
             requested_at = time.time()
             sent = self._request(client, "POST", "/api/authorization",
-                                 {"address": email, "site": "glados.network"})
+                                 {"address": email, "site": site})
             if sent.get("captcha_required") or type(sent.get("code")) is not int or sent["code"] != 0:
                 raise GladosError("Email authorization refused or requires manual login verification", kind="mail")
             code = inbox.wait_for_code(email, requested_at)
             logged_in = self._request(client, "POST", "/api/login", {
-                "method": "email", "site": "glados.network", "email": email, "mailcode": code})
+                "method": "email", "site": site, "email": email, "mailcode": code})
         if (type(logged_in.get("code")) is not int or logged_in["code"] != 0 or
                 not complete_session(client.cookie_values()) or not self._matches(client, email)):
             client.replace_cookie_values({})
             raise GladosError("Email login did not establish a verified session", kind="auth")
         client.replace_cookie_values(client.cookie_values())
         self.store.put(email, client.panel["origin"], client.cookie_values())
-        print("[GLaDOS] Account session recovered through one email login")
+        print(f"[{client.panel['name']}] Account session recovered through one email login")

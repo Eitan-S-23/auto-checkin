@@ -21,9 +21,9 @@
 GLaDOS / Railgun 的完整配置步骤、账号 JSON 示例、Cookie 获取及排障方法见
 [`panels/README.md`](panels/README.md)。
 
-面板脚本仍接受原有 `email` + `cookie` 配置。GLaDOS 默认通过原生 Chrome 访问官网签到页，使用浏览器实际 UA、独立账号上下文和官网验证流程；不提供每账号独立 IP，也不保证旧 Cookie 通过设备校验。Variable `GLADOS_BROWSER_CHECKIN=0` 可切回旧 HTTP 方式，Railgun 和其他站点保持原流程。浏览器已提交但结果未知时不重复签到；任一账号或通知失败仍使工作流标红。
+面板脚本仍接受原有 `email` + `cookie` 配置。GLaDOS 默认通过原生 Chrome 访问官网签到页，使用浏览器实际 UA、独立账号上下文和官网验证流程；不提供每账号独立 IP，也不保证旧 Cookie 通过设备校验。Variable `GLADOS_BROWSER_CHECKIN=0` 可切回旧 HTTP 方式，Railgun 继续使用 HTTP 签到，支持下述同一套邮箱恢复。浏览器已提交但结果未知时不重复签到；任一账号或通知失败仍使工作流标红。
 
-可选使用 **QQ 中转邮箱自动恢复 Cookie**：配置 `GLADOS_QQ_ADDRESS`、`GLADOS_QQ_AUTH_CODE`、`GLADOS_COOKIE_STORE_KEY` 三个 Secrets，将各 GLaDOS 登录邮箱的验证码邮件自动转发到这个 QQ 邮箱。脚本只登录中转 QQ 邮箱，不需要自有域名或 Google 凭据。明确登录失效或设备不一致时取码登录，恢复后的 Cookie 只保存为项目内加密文件，通过 Actions cache 复用，不写回 Secrets，不缓存浏览器明文配置。未配置邮箱时仍可使用有效 Cookie。[配置步骤](panels/README.md#qq-中转邮箱自动恢复)
+可选使用 **QQ 中转邮箱自动恢复 Cookie**：配置 `GLADOS_QQ_ADDRESS`、`GLADOS_QQ_AUTH_CODE`、`GLADOS_COOKIE_STORE_KEY` 三个 Secrets，将 GLaDOS 和 Railgun 各登录邮箱的验证码邮件自动转发到这个 QQ 邮箱；两站复用这三项现有 Secrets，无需另配邮箱凭据。脚本只登录中转 QQ 邮箱，不需要自有域名或 Google 凭据。优先复用有效 Cookie；只有没有会话或服务端明确拒绝会话（包括设备不匹配）时才取码登录，验证码按标签提取可变长度数字，保留前导零；恢复后的 Cookie 按域名和邮箱分别保存在项目内加密文件中，通过 Actions cache 复用，不写回 Secrets，不缓存浏览器明文配置。未配置邮箱时仍可使用有效 Cookie。[配置步骤](panels/README.md#qq-中转邮箱自动恢复)
 
 已有 Gmail 接码配置继续兼容；配置了任一 QQ 凭据时优先选择 QQ，缺项会报错，不自动回退到 Gmail。
 

@@ -127,8 +127,36 @@ class RuntimeTestCase(unittest.TestCase):
         self.assertEqual(restored.get("alice@example.net", "https://glados.rocks"), {})
         self.assertEqual(restored.get("bob@example.net", "https://glados.cloud"), {})
         self.assertFalse(list(self.paths.base.glob(".sessions-*.tmp")))
-        restored.remove("alice@example.net")
+        restored.remove("alice@example.net", "https://glados.cloud")
         self.assertEqual(CookieStore(key, self.paths).entries, {})
+
+    def test_same_email_keeps_each_site_session_when_other_site_is_removed(self):
+        from cryptography.fernet import Fernet
+        key = Fernet.generate_key().decode()
+        store = CookieStore(key, self.paths)
+        glados = {"gld:sess": "glados", "gld:sess.sig": "glados-signature"}
+        railgun = {"gld:sess": "railgun", "gld:sess.sig": "railgun-signature"}
+        store.put("alice@example.net", "https://glados.cloud", glados)
+        store.put("alice@example.net", "https://railgun.info", railgun)
+        restored = CookieStore(key, self.paths)
+        self.assertEqual(restored.get("alice@example.net", "https://glados.cloud"), glados)
+        self.assertEqual(restored.get("alice@example.net", "https://railgun.info"), railgun)
+        restored.remove("alice@example.net", "https://railgun.info")
+        self.assertEqual(CookieStore(key, self.paths).get("alice@example.net", "https://glados.cloud"), glados)
+
+    def test_legacy_cache_migrates_without_forcing_login(self):
+        from cryptography.fernet import Fernet
+        key = Fernet.generate_key().decode()
+        store = CookieStore(key, self.paths)
+        values = {"gld:sess": "legacy", "gld:sess.sig": "legacy-signature"}
+        self.paths.ensure()
+        store.path.write_bytes(store.cipher.encrypt(json.dumps({"version": 1, "accounts": {
+            "alice@example.net": {"origin": "https://glados.cloud", "cookies": values}}}).encode()))
+        migrated = CookieStore(key, self.paths)
+        self.assertEqual(migrated.get("alice@example.net", "https://glados.cloud"), values)
+        self.assertEqual(migrated.get("alice@example.net", "https://railgun.info"), {})
+        migrated.save()
+        self.assertEqual(json.loads(store.cipher.decrypt(store.path.read_bytes()))["version"], 2)
 
     def test_invalid_key_and_incomplete_session_are_rejected(self):
         with self.assertRaises(GladosError) as error:
@@ -157,6 +185,42 @@ class EmailParsingTestCase(unittest.TestCase):
         self.assertEqual(self.parse(self.message()), "123456")
         self.assertEqual(self.parse(self.message(html=True, text="<style>999999</style><p>Code <b>123456</b></p>")), "123456")
 
+    def test_official_five_digit_codes_ignore_expiry_and_copyright_numbers(self):
+        for text, html in (
+            ("GLaDOS Verification Code: 12345\nEnter this code to complete your authentication. "
+             "Valid for 10 minutes. Copyright 2026.", False),
+            ("<p>Your verification code is:</p><b>12345</b>"
+             "<p>This code will expire in 10 minutes.</p><footer>2026</footer>", True),
+            ("验证码：12345，有效期 10 分钟。", False),
+            ("Your access code is 01234", False),
+        ):
+            with self.subTest(html=html, text=text):
+                expected = "01234" if "01234" in text else "12345"
+                self.assertEqual(self.parse(self.message(text=text, html=html)), expected)
+
+    def test_codes_still_require_a_label_and_no_ambiguity(self):
+        for text in ("Reference 12345", "Code 12345 or 54321", "Code 12345 and code 654321",
+                     "Code abc12345", "Code 12345abc", "Code " + "9" * 129,
+                     "Code 12.34", "Code 12-34", "Code 12 34"):
+            with self.subTest(text=text):
+                self.assertIsNone(self.parse(self.message(text=text)))
+        self.assertEqual(self.parse(self.message(text="Code 123456; reference 54321")), "123456")
+
+    def test_variable_length_codes_keep_leading_zeroes(self):
+        for value in ("7", "003", "01234", "012345", "001234567", "0012345678901234", "1" * 128):
+            with self.subTest(length=len(value)):
+                self.assertEqual(self.parse(self.message(text="Your verification code is: " + value + ". "
+                    "Valid for 10 minutes. Copyright 2026.")), value)
+
+    def test_multipart_conflicting_labeled_codes_are_rejected(self):
+        from email.message import EmailMessage
+        message = EmailMessage()
+        message["From"], message["To"] = "noreply@glados.network", "alice@example.net"
+        message["Date"] = format_datetime(datetime.fromtimestamp(self.requested, timezone.utc))
+        message.set_content("Code: 0123")
+        message.add_alternative("<p>Your verification code is: <b>98765</b></p>", subtype="html")
+        self.assertIsNone(self.parse(message.as_bytes()))
+
     def test_forwarding_matches_original_recipient_not_unified_inbox(self):
         self.assertIsNone(self.parse(self.message(to="unified@example.net", extra="Delivered-To: alice@example.net\r\n")))
         for header in ("X-Original-To", "X-Gm-Original-To"):
@@ -167,7 +231,7 @@ class EmailParsingTestCase(unittest.TestCase):
     def test_wrong_sender_recipient_stale_and_ambiguous_codes_are_rejected(self):
         messages = (self.message(to="bob@example.net"), self.message(sender="noreply@glados.network.attacker.net"),
                     self.message(seconds=-31), self.message(seconds=661), self.message(text="Codes 123456 and 654321"),
-                    self.message(text="code 1234567"))
+                    self.message(text="code not-a-number"))
         for value in messages:
             with self.subTest(value=value[:30]):
                 self.assertIsNone(self.parse(value))
@@ -401,6 +465,18 @@ class RecoveryTestCase(unittest.TestCase):
             self.assertFalse(recovery.prepare(client, "alice@example.net"))
         login.assert_not_called()
         self.store.put.assert_called_once()
+
+    def test_stale_cache_falls_back_to_valid_configured_cookie_without_email(self):
+        recovery = self.recovery()
+        self.store.get.return_value = {"gld:sess": "stale", "gld:sess.sig": "stale-signature"}
+        self.session.get.side_effect = [self.response(data={"code": -2}),
+            self.response(data={"code": 0, "data": {"email": "alice@example.net"}})]
+        with self.client() as client, mock.patch.object(recovery, "login") as login:
+            configured = client.cookie_values()
+            self.assertFalse(recovery.prepare(client, "alice@example.net"))
+            self.assertEqual(client.cookie_values(), configured)
+        login.assert_not_called()
+        self.assertEqual(self.session.get.call_count, 2)
 
     def test_network_html_and_wrong_identity_do_not_send_codes(self):
         for response in (self.response(503), self.response(403), self.response(data={"code": 0, "data": {"email": "bob@example.net"}})):
