@@ -8,12 +8,14 @@ on:
       - 'nodeseek/notify.py'
       - 'nodeseek/test_notify.py'
       - '.github/workflows/panels-tests.yml'
+      - '.github/workflows/panels.yml'
   pull_request:
     paths:
       - 'panels/**'
       - 'nodeseek/notify.py'
       - 'nodeseek/test_notify.py'
       - '.github/workflows/panels-tests.yml'
+      - '.github/workflows/panels.yml'
   workflow_dispatch:
 
 permissions:

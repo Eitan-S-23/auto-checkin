@@ -13,7 +13,7 @@ from unittest import mock
 import glados_auth
 import glados_test_support
 import test_checkin
-from glados_auth import CookieStore, EmailRecovery, GmailInbox, MailSettings, verification_code
+from glados_auth import CookieStore, EmailRecovery, ImapInbox, MailSettings, verification_code
 from glados_common import GladosError, auth_denied, email_address, turnstile_denied
 from glados_runtime import PROJECT_ROOT, RunLock, RuntimePaths, project_path
 from glados_test_support import native_fixture_runtime
@@ -159,7 +159,10 @@ class EmailParsingTestCase(unittest.TestCase):
 
     def test_forwarding_matches_original_recipient_not_unified_inbox(self):
         self.assertIsNone(self.parse(self.message(to="unified@example.net", extra="Delivered-To: alice@example.net\r\n")))
-        self.assertEqual(self.parse(self.message(to="unified@example.net", extra="X-Original-To: alice@example.net\r\n")), "123456")
+        for header in ("X-Original-To", "X-Gm-Original-To"):
+            with self.subTest(header=header):
+                self.assertEqual(self.parse(self.message(to="123456789@qq.com",
+                    extra=f"{header}: alice@example.net\r\n")), "123456")
 
     def test_wrong_sender_recipient_stale_and_ambiguous_codes_are_rejected(self):
         messages = (self.message(to="bob@example.net"), self.message(sender="noreply@glados.network.attacker.net"),
@@ -191,12 +194,97 @@ class EmailParsingTestCase(unittest.TestCase):
             email_address("display label")
 
 
-class GmailInboxTestCase(unittest.TestCase):
+class MailSettingsTestCase(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.dict(os.environ, {}, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.qq = {"GLADOS_QQ_ADDRESS": "123456789@qq.com", "GLADOS_QQ_AUTH_CODE": "qqprivatecode",
+                   "GLADOS_COOKIE_STORE_KEY": "private-cache-key"}
+
+    def test_qq_uses_its_own_host_without_gmail_credentials(self):
+        os.environ.update(self.qq)
+        settings = MailSettings.from_environment()
+        self.assertEqual(settings.provider, "qq")
+        self.assertEqual(settings.host, "imap.qq.com")
+        self.assertEqual(settings.address, self.qq["GLADOS_QQ_ADDRESS"])
+        self.assertEqual(settings.wait_seconds, 120)
+        for secret in self.qq.values():
+            self.assertNotIn(secret, repr(settings))
+
+    def test_qq_precedence_never_uses_gmail_credentials_or_legacy_options(self):
+        os.environ.update(self.qq)
+        os.environ.update({"GLADOS_GMAIL_ADDRESS": "invalid-address", "GLADOS_GMAIL_APP_PASSWORD": "gmail-secret",
+                           "GLADOS_GMAIL_SENDERS": "wrong domain", "GLADOS_GMAIL_WAIT_SECONDS": "invalid"})
+        settings = MailSettings.from_environment()
+        self.assertEqual(settings.host, "imap.qq.com")
+        self.assertEqual(settings.password, self.qq["GLADOS_QQ_AUTH_CODE"])
+        self.assertEqual(settings.senders, ("glados.network", "glados.cloud", "glados.one"))
+
+    def test_partial_qq_configuration_cannot_fall_back_to_gmail(self):
+        for missing in self.qq:
+            with self.subTest(missing=missing), mock.patch.dict(os.environ, self.qq, clear=True):
+                os.environ.pop(missing)
+                os.environ.update({"GLADOS_GMAIL_ADDRESS": "inbox@gmail.com", "GLADOS_GMAIL_APP_PASSWORD": "gmail-secret"})
+                with self.assertRaises(GladosError) as error:
+                    MailSettings.from_environment()
+                self.assertEqual(error.exception.kind, "config")
+                self.assertIn("GLADOS_QQ_AUTH_CODE", str(error.exception))
+                for secret in self.qq.values():
+                    self.assertNotIn(secret, str(error.exception))
+
+    def test_qq_aliases_work_and_other_providers_are_rejected(self):
+        os.environ.update(self.qq)
+        for address in ("inbox@QQ.com", "inbox@foxmail.com", "inbox@vip.qq.com"):
+            with self.subTest(address=address):
+                os.environ["GLADOS_QQ_ADDRESS"] = address
+                self.assertEqual(MailSettings.from_environment().address, address.lower())
+        for address in ("inbox@gmail.com", "inbox@qq.com.example.net"):
+            os.environ["GLADOS_QQ_ADDRESS"] = address
+            with self.assertRaises(GladosError):
+                MailSettings.from_environment()
+
+    def test_shared_options_override_legacy_gmail_options(self):
+        os.environ.update({"GLADOS_GMAIL_ADDRESS": "inbox@gmail.com", "GLADOS_GMAIL_APP_PASSWORD": "app password",
+                           "GLADOS_COOKIE_STORE_KEY": "cache-key", "GLADOS_GMAIL_SENDERS": "legacy.example.net",
+                           "GLADOS_GMAIL_WAIT_SECONDS": "45"})
+        legacy = MailSettings.from_environment()
+        self.assertEqual(legacy.host, "imap.gmail.com")
+        self.assertEqual(legacy.password, "apppassword")
+        self.assertEqual(legacy.wait_seconds, 45)
+        self.assertEqual(legacy.senders, ("legacy.example.net",))
+        os.environ.update({"GLADOS_MAIL_SENDERS": "noreply@glados.network,glados.cloud",
+                           "GLADOS_MAIL_WAIT_SECONDS": "180"})
+        for provider in ("gmail", "qq"):
+            if provider == "qq":
+                os.environ.update(self.qq)
+            with self.subTest(provider=provider):
+                settings = MailSettings.from_environment()
+                self.assertEqual(settings.provider, provider)
+                self.assertEqual(settings.wait_seconds, 180)
+                self.assertEqual(settings.senders, ("noreply@glados.network", "glados.cloud"))
+
+    def test_invalid_qq_credentials_and_wait_limits_are_rejected(self):
+        os.environ.update(self.qq)
+        for value in ("private\ncode", "private\tcode", "密码"):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {"GLADOS_QQ_AUTH_CODE": value}):
+                with self.assertRaises(GladosError) as error:
+                    MailSettings.from_environment()
+                self.assertNotIn(value, str(error.exception))
+        for value in ("9", "601", "invalid"):
+            with self.subTest(wait=value), mock.patch.dict(os.environ, {"GLADOS_MAIL_WAIT_SECONDS": value}):
+                with self.assertRaises(GladosError):
+                    MailSettings.from_environment()
+
+
+class ImapInboxTestCase(unittest.TestCase):
     setUp = EmailParsingTestCase.setUp
     message = EmailParsingTestCase.message
 
-    def inbox(self, uids=b"9 10", codes=("123456",)):
+    def inbox(self, uids=b"9 10", codes=("123456",), provider="gmail"):
         connection = mock.MagicMock()
+        connection.capabilities = ("IMAP4REV1", "ID")
+        connection.xatom.return_value = ("OK", [])
         connection.select.return_value = ("OK", [])
         connection.status.return_value = ("OK", [b'"INBOX" (UIDNEXT 10 UIDVALIDITY 4)'])
         payloads = [self.message(text="Code " + code) for code in codes]
@@ -208,7 +296,54 @@ class GmailInboxTestCase(unittest.TestCase):
         patcher = mock.patch("glados_auth.imaplib.IMAP4_SSL", return_value=connection)
         patcher.start()
         self.addCleanup(patcher.stop)
-        return GmailInbox(MailSettings("unified@example.net", "fixture-password", "fixture-key")), connection
+        return ImapInbox(MailSettings("unified@example.net", "fixture-password", "fixture-key", provider=provider)), connection
+
+    def test_qq_uses_tls_imap_id_and_readonly_mail_in_order(self):
+        inbox, connection = self.inbox(provider="qq")
+        with inbox:
+            self.assertEqual(inbox.wait_for_code("alice@example.net", self.requested), "123456")
+        self.assertEqual(glados_auth.imaplib.IMAP4_SSL.call_args.args, ("imap.qq.com", 993))
+        connection.assert_has_calls([
+            mock.call.login("unified@example.net", "fixture-password"),
+            mock.call.xatom("ID", '("name" "glados-auto-checkin" "version" "1.0")'),
+            mock.call.select("INBOX", readonly=True),
+        ])
+        connection.uid.assert_any_call("fetch", "10", "(BODY.PEEK[])")
+        connection.logout.assert_called_once()
+
+    def test_gmail_and_qq_without_id_do_not_send_identification(self):
+        for provider in ("gmail", "qq"):
+            with self.subTest(provider=provider):
+                inbox, connection = self.inbox(provider=provider)
+                if provider == "qq":
+                    connection.capabilities = ("IMAP4REV1",)
+                with inbox:
+                    pass
+                connection.xatom.assert_not_called()
+                connection.select.assert_called_once_with("INBOX", readonly=True)
+                self.assertEqual(glados_auth.imaplib.IMAP4_SSL.call_args.args,
+                                 ("imap.qq.com" if provider == "qq" else "imap.gmail.com", 993))
+
+    def test_qq_authentication_failure_closes_connection_without_leaking_credentials(self):
+        inbox, connection = self.inbox(provider="qq")
+        connection.login.side_effect = RuntimeError("fixture-password unified@example.net")
+        with self.assertRaises(GladosError) as error:
+            inbox.__enter__()
+        self.assertIn("QQ IMAP", str(error.exception))
+        for value in ("fixture-password", "unified@example.net"):
+            self.assertNotIn(value, str(error.exception))
+        connection.logout.assert_called_once()
+        connection.xatom.assert_not_called()
+        connection.select.assert_not_called()
+
+    def test_qq_rejected_id_does_not_start_reading_mail(self):
+        inbox, connection = self.inbox(provider="qq")
+        connection.xatom.return_value = ("NO", [b"private upstream error"])
+        with self.assertRaises(GladosError) as error:
+            inbox.__enter__()
+        self.assertNotIn("private upstream error", str(error.exception))
+        connection.select.assert_not_called()
+        connection.logout.assert_called_once()
 
     def test_only_new_uids_are_read_with_peek(self):
         inbox, connection = self.inbox()
@@ -308,13 +443,57 @@ class RecoveryTestCase(unittest.TestCase):
         self.session.get.return_value = self.response(data={"code": 0, "data": {"email": "alice@example.net"}})
         inbox = mock.MagicMock()
         inbox.__enter__.return_value.wait_for_code.return_value = "123456"
-        with self.client() as client, mock.patch("glados_auth.GmailInbox", return_value=inbox):
+        with self.client() as client, mock.patch("glados_auth.ImapInbox", return_value=inbox):
             recovery.login(client, "alice@example.net")
             self.assertEqual(client.cookie_values()["gld:sess"], "fresh-session")
         self.assertEqual(self.session.post.call_count, 2)
         self.assertEqual(self.session.post.call_args.kwargs["json"], {
             "method": "email", "site": "glados.network", "email": "alice@example.net", "mailcode": "123456"})
         self.assertNotIn("123456", str(self.print.call_args_list))
+
+    def test_failed_qq_connection_does_not_request_a_verification_email(self):
+        recovery = self.recovery()
+        recovery.settings = MailSettings("123456789@qq.com", "private-qq-code", "fixture-key", provider="qq")
+        with self.client() as client, \
+                mock.patch("glados_auth.imaplib.IMAP4_SSL", side_effect=OSError("private-qq-code")), \
+                self.assertRaises(GladosError) as error:
+            recovery.login(client, "alice@example.net")
+        self.session.post.assert_not_called()
+        self.store.put.assert_not_called()
+        self.assertNotIn("private-qq-code", str(error.exception))
+
+    def test_expired_session_recovers_from_forwarded_qq_mail_and_saves_new_cookies(self):
+        recovery = self.recovery()
+        recovery.settings = MailSettings("123456789@qq.com", "private-qq-code", "fixture-key", provider="qq")
+        requested = datetime(2026, 11, 15, 0, 0, tzinfo=timezone.utc)
+        message = ("From: noreply@glados.network\r\nTo: 123456789@qq.com\r\n"
+                   "X-Gm-Original-To: alice@example.net\r\n"
+                   f"Date: {format_datetime(requested)}\r\nSubject: GLaDOS access code\r\n"
+                   "Content-Type: text/plain; charset=utf-8\r\n\r\nYour code is 123456").encode()
+        connection = mock.MagicMock(capabilities=("IMAP4REV1", "ID"))
+        connection.xatom.return_value = ("OK", [])
+        connection.select.return_value = ("OK", [])
+        connection.status.return_value = ("OK", [b'"INBOX" (UIDNEXT 10 UIDVALIDITY 4)'])
+        connection.uid.side_effect = [("OK", [b"9 10"]), ("OK", [(b"message", message)])]
+        fresh = "gld:sess=fresh-session; Path=/, gld:sess.sig=fresh-signature; Path=/"
+        self.session.get.side_effect = [self.response(data={"code": -2}),
+            self.response(data={"code": 0, "data": {"email": "alice@example.net"}})]
+        self.session.post.side_effect = [self.response(data={"code": 0}),
+            self.response(data={"code": 0}, headers={"Set-Cookie": fresh})]
+        with self.client() as client, \
+                mock.patch("glados_auth.imaplib.IMAP4_SSL", return_value=connection) as imap, \
+                mock.patch("glados_auth.time.time", return_value=requested.timestamp()):
+            self.assertTrue(recovery.prepare(client, "alice@example.net"))
+            self.store.put.assert_called_once_with("alice@example.net", self.panel["origin"],
+                {"gld:sess": "fresh-session", "gld:sess.sig": "fresh-signature"})
+        self.assertEqual(imap.call_args.args, ("imap.qq.com", 993))
+        connection.select.assert_called_once_with("INBOX", readonly=True)
+        connection.uid.assert_any_call("fetch", "10", "(BODY.PEEK[])")
+        connection.logout.assert_called_once()
+        self.assertEqual(self.session.post.call_count, 2)
+        self.assertEqual(self.session.post.call_args.kwargs["json"]["email"], "alice@example.net")
+        for value in ("private-qq-code", "123456", "fresh-session"):
+            self.assertNotIn(value, str(self.print.call_args_list))
 
 
 if __name__ == "__main__":

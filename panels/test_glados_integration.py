@@ -17,6 +17,7 @@ class BrowserAdapterTestCase(unittest.TestCase):
     def setUp(self):
         test_checkin.RequestRetryTestCase.setUp(self)
         patcher = mock.patch.dict(os.environ, {"GLADOS_BROWSER_CHECKIN": "0", "GLADOS_VERIFY_ONLY": "0",
+            "GLADOS_QQ_ADDRESS": "", "GLADOS_QQ_AUTH_CODE": "",
             "GLADOS_GMAIL_ADDRESS": "", "GLADOS_GMAIL_APP_PASSWORD": "", "GLADOS_COOKIE_STORE_KEY": ""})
         patcher.start()
         self.addCleanup(patcher.stop)
