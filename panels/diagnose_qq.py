@@ -23,7 +23,10 @@ for domain in ("railgun.info", "glados.cloud"):
             fetched = requests.get(url, impersonate="chrome124", timeout=20)
             script = fetched.text
             print("DIAG bundle", domain, "HTTP", fetched.status_code, "bytes", len(script), flush=True)
-            for marker in ("authorization", "mailcode", "site:", '"site"'):
+            for variable in set(re.findall(r"site:([A-Za-z_$][A-Za-z0-9_$]*)", script)):
+                for match in list(re.finditer(r"(?<![A-Za-z0-9_$])" + re.escape(variable) + r"=", script))[:4]:
+                    print("DIAG site definition", domain, script[match.start():match.start()+240], flush=True)
+            for marker in ("baseURL", '"glados.network"', '"railgun.info"'):
                 index = script.find(marker)
                 if index >= 0:
                     print("DIAG public protocol", domain, marker, script[max(0,index-200):index+600], flush=True)
