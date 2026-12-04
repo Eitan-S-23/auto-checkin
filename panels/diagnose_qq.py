@@ -12,10 +12,11 @@ for domain in ("railgun.info", "glados.cloud"):
             if index >= 0:
                 print("DIAG public inline protocol", domain, marker, response.text[max(0,index-120):index+450], flush=True)
         sources = re.findall(r'<script[^>]+src=["\']([^"\']+)', response.text)
-        print("DIAG script count", domain, len(sources), flush=True)
+        print("DIAG page title", domain, re.findall(r"<title>(.*?)</title>", response.text, re.S), flush=True)
+        print("DIAG public script sources", domain, sources, flush=True)
         for source in sources[-8:]:
             url = urljoin(origin, source)
-            if urlsplit(url).netloc != domain:
+            if urlsplit(url).scheme != "https":
                 continue
             script = requests.get(url, impersonate="chrome124", timeout=20).text
             for marker in ("/api/authorization", "/api/login"):
