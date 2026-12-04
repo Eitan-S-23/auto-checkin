@@ -7,6 +7,10 @@ for domain in ("railgun.info", "glados.cloud"):
     try:
         response = requests.get(origin + "/login", impersonate="chrome124", timeout=20)
         print("DIAG public login", domain, "HTTP", response.status_code, flush=True)
+        for marker in ("/api/authorization", "/api/login"):
+            index = response.text.find(marker)
+            if index >= 0:
+                print("DIAG public inline protocol", domain, marker, response.text[max(0,index-120):index+450], flush=True)
         sources = re.findall(r'<script[^>]+src=["\']([^"\']+)', response.text)
         print("DIAG script count", domain, len(sources), flush=True)
         for source in sources[-8:]:
