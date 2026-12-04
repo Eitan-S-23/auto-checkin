@@ -386,14 +386,14 @@ class EmailRecovery:
     def prepare(self, client, email):
         configured = client.cookie_values()
         cached = self.store.get(email, client.panel["origin"])
-        candidates = [cached] if cached else []
+        candidates = [("encrypted cache", cached)] if cached else []
         if configured and configured != cached:
-            candidates.append(configured)
-        for values in candidates:
+            candidates.append(("configured Cookie", configured))
+        for source, values in candidates:
             client.replace_cookie_values(values)
             if complete_session(values) and self._matches(client, email):
                 self.store.put(email, client.panel["origin"], client.cookie_values())
-                print(f"[{client.panel['name']}] Validated session reused; no verification email sent")
+                print(f"[{client.panel['name']}] Validated session reused; no verification email sent (source={source})")
                 return False
         self.login(client, email)
         return True
