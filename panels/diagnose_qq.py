@@ -5,9 +5,43 @@ from email.parser import BytesParser
 from email.utils import getaddresses, parsedate_to_datetime
 import json
 import os
+import re
 import sys
 
-from glados_auth import ImapInbox, MailSettings, verification_code
+from glados_auth import ImapInbox, MailSettings, _MailText, verification_code
+
+
+def template(value):
+    value = re.sub(r'https?://[^\s<>"\x27]+', '[url]', value)
+    value = re.sub(r'[A-Za-z0-9_.+%-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}', '[email]', value)
+    value = re.sub(r'\d+', '[number]', value)
+    return re.sub(r'\s+', ' ', value)
+
+
+def structure(raw):
+    message = BytesParser(policy=policy.default).parsebytes(raw)
+    text = [str(message.get("Subject", ""))]
+    print("DIAG unmatched subject template:", template(text[0])[:160], flush=True)
+    for part in message.walk():
+        if part.is_multipart() or part.get_content_disposition() == "attachment":
+            continue
+        if part.get_content_type() == "text/plain":
+            text.append(part.get_content())
+        elif part.get_content_type() == "text/html":
+            parser = _MailText()
+            parser.feed(part.get_content())
+            text.append("".join(parser.parts))
+    content = "\n".join(text)
+    matches = list(re.finditer(r"(?<![A-Za-z0-9])([0-9]{6})(?![A-Za-z0-9])", content))
+    digit_lengths = sorted(set(len(value) for value in re.findall(r'(?<![A-Za-z0-9])[0-9]+(?![A-Za-z0-9])', content)))
+    print("DIAG unmatched structure: MIME parts=", [part.get_content_type() for part in message.walk()],
+          "keyword=", bool(re.search(r"code|验证码|访问码", content, re.I)),
+          "distinct_six_digit_values=", len({match[1] for match in matches}),
+          "number_lengths=", digit_lengths, flush=True)
+    for match in matches[:6]:
+        print("DIAG unmatched six-digit context:", template(content[max(0, match.start()-80):match.end()+80]), flush=True)
+    for match in list(re.finditer(r"code|验证码|访问码", content, re.I))[:6]:
+        print("DIAG unmatched keyword context:", template(content[max(0, match.start()-40):match.end()+100]), flush=True)
 
 
 def main():
@@ -71,6 +105,10 @@ def main():
                     matched = any(verification_code(item[1], target, requested, settings.senders)
                                   for item in parts if isinstance(item, tuple) and len(item) > 1)
                     counts[index]["code_parsed"] += int(matched)
+                    if not matched:
+                        for item in parts:
+                            if isinstance(item, tuple) and len(item) > 1:
+                                structure(item[1])
             print("DIAG trusted GLaDOS messages in inspected headers:", total_trusted, flush=True)
             for index, result in enumerate(counts, 1):
                 print("DIAG account", index, json.dumps(result), flush=True)
