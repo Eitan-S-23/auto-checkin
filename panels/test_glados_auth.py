@@ -157,6 +157,26 @@ class EmailParsingTestCase(unittest.TestCase):
         self.assertEqual(self.parse(self.message()), "123456")
         self.assertEqual(self.parse(self.message(html=True, text="<style>999999</style><p>Code <b>123456</b></p>")), "123456")
 
+    def test_official_five_digit_codes_ignore_expiry_and_copyright_numbers(self):
+        for text, html in (
+            ("GLaDOS Verification Code: 12345\nEnter this code to complete your authentication. "
+             "Valid for 10 minutes. Copyright 2026.", False),
+            ("<p>Your verification code is:</p><b>12345</b>"
+             "<p>This code will expire in 10 minutes.</p><footer>2026</footer>", True),
+            ("验证码：12345，有效期 10 分钟。", False),
+            ("Your access code is 01234", False),
+        ):
+            with self.subTest(html=html, text=text):
+                expected = "01234" if "01234" in text else "12345"
+                self.assertEqual(self.parse(self.message(text=text, html=html)), expected)
+
+    def test_five_digit_codes_still_require_a_label_and_no_ambiguity(self):
+        for text in ("Reference 12345", "Code 12345 or 54321", "Code 12345 and code 654321",
+                     "Code 1234567", "Code abc12345", "Code 12345abc"):
+            with self.subTest(text=text):
+                self.assertIsNone(self.parse(self.message(text=text)))
+        self.assertEqual(self.parse(self.message(text="Code 123456; reference 54321")), "123456")
+
     def test_forwarding_matches_original_recipient_not_unified_inbox(self):
         self.assertIsNone(self.parse(self.message(to="unified@example.net", extra="Delivered-To: alice@example.net\r\n")))
         for header in ("X-Original-To", "X-Gm-Original-To"):

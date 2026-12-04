@@ -222,6 +222,11 @@ def verification_code(raw, target, requested_at, senders):
         if not re.search(r"code|\u9a8c\u8bc1\u7801|\u8bbf\u95ee\u7801", content, re.I):
             return None
         codes = set(re.findall(r"(?<![A-Za-z0-9])([0-9]{6})(?![A-Za-z0-9])", content))
+        # Official GLaDOS messages also issue five-digit codes. Require the
+        # code label for that format so unrelated short numbers are not used.
+        if re.search(r"(?<![A-Za-z])(?:code|验证码|访问码)\s*(?:is\s*)?[:：]?\s*"
+                     r"([0-9]{5})(?![A-Za-z0-9])", content, re.I):
+            codes.update(re.findall(r"(?<![A-Za-z0-9])([0-9]{5})(?![A-Za-z0-9])", content))
         return codes.pop() if len(codes) == 1 else None
     except (ValueError, TypeError, LookupError, UnicodeError, AttributeError):
         return None

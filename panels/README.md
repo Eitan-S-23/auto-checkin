@@ -150,6 +150,8 @@ python -B -c "from cryptography.fernet import Fernet; print(Fernet.generate_key(
 
 中转邮件必须保留原收件人 `To`、`X-Original-To` 或 `X-Gm-Original-To`。脚本核对目标账号、发送者、邮件时间和新 UID，拒绝旧验证码、其他账号或多个不同验证码，不猜测。默认允许发送者域名为 `glados.network`、`glados.cloud`、`glados.one`；如官方发送地址改变，可通过 Variable `GLADOS_MAIL_SENDERS` 配置域名或完整地址，以逗号分隔。不要配置任意发送者。
 
+自动接码支持官方邮件中的 6 位验证码，以及紧跟 `Code`、`验证码` 或 `访问码` 标签的 5 位验证码；多个不同候选值仍会被拒绝，邮件中的有效期和年份不会作为验证码。
+
 Variable `GLADOS_MAIL_WAIT_SECONDS` 默认 `120`，范围 `10` 到 `600` 秒。转发超时可适当调高，并检查 QQ 收件箱、垃圾箱和原邮箱的过滤器。IMAP 只读打开 INBOX，使用 `BODY.PEEK[]`，不删除或主动标记邮件已读；只搜索本次请求前记录的 UID 边界之后的新邮件，不从垃圾箱猜测验证码。`GLADOS_PROXY_URL` 不代理 IMAP。
 
 每轮先检查缓存/配置 Cookie 的账号身份。完整有效会话不发验证码；无会话或明确登录失效/设备拒绝时最多登录一次。本轮已登录后仍拒绝则停止。Turnstile 拒绝、网络错误、HTML、身份不符和签到提交后结果未知都不触发额外登录。登录 API 如果要求额外人工验证，脚本停止，不反复请求验证码。
