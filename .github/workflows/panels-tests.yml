@@ -72,3 +72,12 @@ jobs:
         run: |
           xvfb-run -a --error-file=/dev/stderr python -B -m unittest discover -s panels -p 'test_*.py'
           python -B -m unittest discover -s nodeseek -p 'test_notify.py'
+      - name: Diagnose QQ relay read-only
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        run: python -B panels/diagnose_qq.py
+        env:
+          GLADOS_ACCOUNTS_JSON: ${{ secrets.GLADOS_ACCOUNTS_JSON }}
+          GLADOS_QQ_ADDRESS: ${{ secrets.GLADOS_QQ_ADDRESS }}
+          GLADOS_QQ_AUTH_CODE: ${{ secrets.GLADOS_QQ_AUTH_CODE }}
+          GLADOS_COOKIE_STORE_KEY: ${{ secrets.GLADOS_COOKIE_STORE_KEY }}
+          GLADOS_MAIL_SENDERS: ${{ vars.GLADOS_MAIL_SENDERS }}
