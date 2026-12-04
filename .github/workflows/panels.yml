@@ -48,7 +48,7 @@ jobs:
       GLADOS_RUNTIME_DIR: ${{ github.workspace }}/.cache/panels
       GLADOS_BROWSER_CHECKIN: ${{ vars.GLADOS_BROWSER_CHECKIN || '1' }}
       GLADOS_BROWSER_REQUIRED: ${{ secrets.GLADOS_ACCOUNTS_JSON != '' && (inputs.verify_only || (!inputs.diagnose_only && (vars.GLADOS_BROWSER_CHECKIN || '1') != '0' && (vars.GLADOS_BROWSER_CHECKIN || '1') != 'false')) }}
-      GLADOS_EMAIL_RECOVERY_ENABLED: ${{ secrets.GLADOS_GMAIL_ADDRESS != '' && secrets.GLADOS_GMAIL_APP_PASSWORD != '' && secrets.GLADOS_COOKIE_STORE_KEY != '' }}
+      GLADOS_EMAIL_RECOVERY_ENABLED: ${{ secrets.GLADOS_COOKIE_STORE_KEY != '' && ((secrets.GLADOS_QQ_ADDRESS != '' && secrets.GLADOS_QQ_AUTH_CODE != '') || (secrets.GLADOS_QQ_ADDRESS == '' && secrets.GLADOS_QQ_AUTH_CODE == '' && secrets.GLADOS_GMAIL_ADDRESS != '' && secrets.GLADOS_GMAIL_APP_PASSWORD != '')) }}
       GLADOS_MANUAL_SESSION_CACHE: ${{ vars.GLADOS_MANUAL_SESSION_CACHE || '1' }}
     steps:
       - name: Checkout
@@ -122,9 +122,14 @@ jobs:
           GLADOS_BROWSER_TIMEOUT_SECONDS: ${{ vars.GLADOS_BROWSER_TIMEOUT_SECONDS || '120' }}
           GLADOS_VERIFY_ONLY: ${{ inputs.verify_only && 'true' || 'false' }}
           # 可选邮箱恢复：复用原账号 JSON 的真实邮箱，不写回账号 Secrets。
+          # QQ 中转优先；只配置部分 QQ 凭据时明确失败，不回退连接 Gmail。
+          GLADOS_QQ_ADDRESS: ${{ secrets.GLADOS_QQ_ADDRESS }}
+          GLADOS_QQ_AUTH_CODE: ${{ secrets.GLADOS_QQ_AUTH_CODE }}
           GLADOS_GMAIL_ADDRESS: ${{ secrets.GLADOS_GMAIL_ADDRESS }}
           GLADOS_GMAIL_APP_PASSWORD: ${{ secrets.GLADOS_GMAIL_APP_PASSWORD }}
           GLADOS_COOKIE_STORE_KEY: ${{ secrets.GLADOS_COOKIE_STORE_KEY }}
+          GLADOS_MAIL_SENDERS: ${{ vars.GLADOS_MAIL_SENDERS }}
+          GLADOS_MAIL_WAIT_SECONDS: ${{ vars.GLADOS_MAIL_WAIT_SECONDS }}
           GLADOS_GMAIL_SENDERS: ${{ vars.GLADOS_GMAIL_SENDERS }}
           GLADOS_GMAIL_WAIT_SECONDS: ${{ vars.GLADOS_GMAIL_WAIT_SECONDS || '120' }}
           # 仅提醒 GLaDOS 首次低奖励，不标记签到失败或自动补签；0 关闭提醒。

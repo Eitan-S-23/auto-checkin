@@ -26,6 +26,7 @@ from glados_test_support import native_fixture_runtime
 class CacheKeyTests(unittest.TestCase):
     def setUp(self):
         self.environment = mock.patch.dict(os.environ, {"GLADOS_COOKIE_STORE_KEY": "",
+            "GLADOS_QQ_ADDRESS": "", "GLADOS_QQ_AUTH_CODE": "",
             "GLADOS_GMAIL_ADDRESS": "", "GLADOS_GMAIL_APP_PASSWORD": "", "GLADOS_MANUAL_SESSION_CACHE": "1"})
         self.environment.start()
         self.addCleanup(self.environment.stop)

@@ -1,4 +1,4 @@
-"""Optional, bounded Gmail recovery and encrypted per-email GLaDOS sessions."""
+"""Optional, bounded QQ/Gmail recovery and encrypted per-email GLaDOS sessions."""
 from dataclasses import dataclass, field
 from email import policy
 from email.parser import BytesParser
@@ -25,24 +25,43 @@ class MailSettings:
     key: str = field(repr=False)
     senders: tuple = ("glados.network", "glados.cloud", "glados.one")
     wait_seconds: int = 120
+    provider: str = "gmail"
+
+    @property
+    def host(self):
+        return {"qq": "imap.qq.com", "gmail": "imap.gmail.com"}[self.provider]
 
     @classmethod
     def from_environment(cls):
-        names = ("GLADOS_GMAIL_ADDRESS", "GLADOS_GMAIL_APP_PASSWORD", "GLADOS_COOKIE_STORE_KEY")
-        address, password, key = (os.getenv(name, "").strip() for name in names)
+        qq_names = ("GLADOS_QQ_ADDRESS", "GLADOS_QQ_AUTH_CODE")
+        gmail_names = ("GLADOS_GMAIL_ADDRESS", "GLADOS_GMAIL_APP_PASSWORD")
+        # A partial QQ configuration must never silently connect to Gmail instead.
+        provider = "qq" if any(os.getenv(name, "").strip() for name in qq_names) else "gmail"
+        names = qq_names if provider == "qq" else gmail_names
+        address, password = (os.getenv(name, "").strip() for name in names)
+        key = os.getenv("GLADOS_COOKIE_STORE_KEY", "").strip()
         if not any((address, password)):
             return None
         if not all((address, password, key)):
-            raise GladosError("Email recovery requires all three GLADOS Gmail/cache Secrets", kind="config")
+            raise GladosError(f"Email recovery requires {names[0]}, {names[1]} and GLADOS_COOKIE_STORE_KEY", kind="config")
         address = email_address(address)
+        if provider == "qq" and address.rpartition("@")[2] not in ("qq.com", "foxmail.com", "vip.qq.com"):
+            raise GladosError("GLADOS_QQ_ADDRESS must be a QQ or Foxmail mailbox address", kind="config")
         password = password.replace(" ", "")
         if not password or any(ord(char) < 33 or ord(char) > 126 for char in password):
-            raise GladosError("Gmail application password is invalid", kind="config")
+            raise GladosError("IMAP mailbox authorization code or application password is invalid", kind="config")
+        sender_name = "GLADOS_MAIL_SENDERS"
+        wait_name = "GLADOS_MAIL_WAIT_SECONDS"
+        if provider == "gmail":
+            if not os.getenv(sender_name, "").strip():
+                sender_name = "GLADOS_GMAIL_SENDERS"
+            if not os.getenv(wait_name, "").strip():
+                wait_name = "GLADOS_GMAIL_WAIT_SECONDS"
         senders = tuple(item.lower() for item in re.split(r"[\s,;]+", os.getenv(
-            "GLADOS_GMAIL_SENDERS", "").strip() or "glados.network,glados.cloud,glados.one"))
+            sender_name, "").strip() or "glados.network,glados.cloud,glados.one"))
         if not senders or any(not re.fullmatch(r"[A-Za-z0-9@._+-]+", item) for item in senders):
-            raise GladosError("GLADOS_GMAIL_SENDERS must contain sender addresses or domains", kind="config")
-        return cls(address, password, key, senders, int_setting("GLADOS_GMAIL_WAIT_SECONDS", 120, 10, 600))
+            raise GladosError(f"{sender_name} must contain sender addresses or domains", kind="config")
+        return cls(address, password, key, senders, int_setting(wait_name, 120, 10, 600), provider)
 
 
 def session_cache_key(raw):
@@ -208,7 +227,7 @@ def verification_code(raw, target, requested_at, senders):
         return None
 
 
-class GmailInbox:
+class ImapInbox:
     def __init__(self, settings):
         self.settings = settings
         self.client = None
@@ -219,9 +238,15 @@ class GmailInbox:
             # create_default_context() honors SSLKEYLOGFILE and can open an external file.
             tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             tls.load_default_certs()
-            self.client = imaplib.IMAP4_SSL("imap.gmail.com", 993,
+            self.client = imaplib.IMAP4_SSL(self.settings.host, 993,
                 ssl_context=tls, timeout=15)
             self.client.login(self.settings.address, self.settings.password)
+            if self.settings.provider == "qq" and "ID" in self.client.capabilities:
+                # RFC 2971: identify the client only when the server supports it.
+                # Static product metadata never includes an email or credential.
+                code, _ = self.client.xatom("ID", '("name" "glados-auto-checkin" "version" "1.0")')
+                if code != "OK":
+                    raise ValueError
             code, _ = self.client.select("INBOX", readonly=True)
             if code != "OK":
                 raise ValueError
@@ -229,7 +254,8 @@ class GmailInbox:
             return self
         except Exception:
             self.__exit__(None, None, None)
-            raise GladosError("Gmail IMAP connection/authentication failed", kind="mail") from None
+            label = "QQ" if self.settings.provider == "qq" else "Gmail"
+            raise GladosError(f"{label} IMAP connection/authentication failed; check IMAP access and mailbox credentials", kind="mail") from None
 
     def __exit__(self, *args):
         if self.client is not None:
@@ -241,12 +267,12 @@ class GmailInbox:
     def _uids(self):
         code, data = self.client.status("INBOX", "(UIDNEXT UIDVALIDITY)")
         if code != "OK":
-            raise GladosError("Gmail UID boundary unavailable", kind="mail")
+            raise GladosError("IMAP UID boundary unavailable", kind="mail")
         content = b" ".join(value for value in data if isinstance(value, bytes))
         next_uid = re.search(rb"UIDNEXT\s+(\d+)", content)
         validity = re.search(rb"UIDVALIDITY\s+(\d+)", content)
         if not next_uid or not validity or int(next_uid[1]) <= 0:
-            raise GladosError("Gmail UID boundary invalid", kind="mail")
+            raise GladosError("IMAP UID boundary invalid", kind="mail")
         return int(next_uid[1]), int(validity[1])
 
     def _budget(self, deadline):
@@ -262,11 +288,11 @@ class GmailInbox:
             while True:
                 self._budget(deadline)
                 if self._uids()[1] != self.validity:
-                    raise GladosError("Gmail UID validity changed; refusing stale email", kind="mail")
+                    raise GladosError("IMAP UID validity changed; refusing stale email", kind="mail")
                 self._budget(deadline)
                 code, data = self.client.uid("search", None, f"UID {self.first_uid}:*")
                 if code != "OK":
-                    raise GladosError("Gmail search failed", kind="mail")
+                    raise GladosError("IMAP search failed", kind="mail")
                 uids = sorted({int(value) for line in data if isinstance(line, bytes) for value in line.split()
                                if value.isdigit() and int(value) >= self.first_uid}, reverse=True)
                 candidates = set()
@@ -293,7 +319,7 @@ class GmailInbox:
         except GladosError:
             raise
         except Exception:
-            raise GladosError("Gmail verification read failed", kind="mail") from None
+            raise GladosError("IMAP verification read failed", kind="mail") from None
 
 
 class EmailRecovery:
@@ -351,7 +377,7 @@ class EmailRecovery:
     def login(self, client, email):
         self.store.remove(email)
         client.replace_cookie_values({})
-        with GmailInbox(self.settings) as inbox:
+        with ImapInbox(self.settings) as inbox:
             requested_at = time.time()
             sent = self._request(client, "POST", "/api/authorization",
                                  {"address": email, "site": "glados.network"})

@@ -23,20 +23,24 @@ GLaDOS / Railgun 的完整配置步骤、账号 JSON 示例、Cookie 获取及�
 
 面板脚本仍接受原有 `email` + `cookie` 配置。GLaDOS 默认通过原生 Chrome 访问官网签到页，使用浏览器实际 UA、独立账号上下文和官网验证流程；不提供每账号独立 IP，也不保证旧 Cookie 通过设备校验。Variable `GLADOS_BROWSER_CHECKIN=0` 可切回旧 HTTP 方式，Railgun 和其他站点保持原流程。浏览器已提交但结果未知时不重复签到；任一账号或通知失败仍使工作流标红。
 
-可选配置 `GLADOS_GMAIL_ADDRESS`、`GLADOS_GMAIL_APP_PASSWORD`、`GLADOS_COOKIE_STORE_KEY` 三个 Secrets，并将账号验证码邮件转发到该 Gmail，可在明确登录失效或设备不一致时有限恢复会话。恢复后的 Cookie 只保存为项目内加密文件，通过 Actions cache 复用，不写回 Secrets，不缓存浏览器明文配置。未配置邮箱时仍可使用有效 Cookie。
+可选使用 **QQ 中转邮箱自动恢复 Cookie**：配置 `GLADOS_QQ_ADDRESS`、`GLADOS_QQ_AUTH_CODE`、`GLADOS_COOKIE_STORE_KEY` 三个 Secrets，将各 GLaDOS 登录邮箱的验证码邮件自动转发到这个 QQ 邮箱。脚本只登录中转 QQ 邮箱，不需要自有域名或 Google 凭据。明确登录失效或设备不一致时取码登录，恢复后的 Cookie 只保存为项目内加密文件，通过 Actions cache 复用，不写回 Secrets，不缓存浏览器明文配置。未配置邮箱时仍可使用有效 Cookie。[配置步骤](panels/README.md#qq-中转邮箱自动恢复)
+
+已有 Gmail 接码配置继续兼容；配置了任一 QQ 凭据时优先选择 QQ，缺项会报错，不自动回退到 Gmail。
 
 手动运行勾选 `diagnose_only` 仅查询账号状态；勾选 `verify_only` 仅检查 GLaDOS 浏览器挑战和验证是否就绪，不签到、不发验证码、不保存会话、不推送。两项不能同时选择。浏览器验证就绪不等于真实签到已经成功。
 
 面板工作流使用 `panels/requirements.txt` 固定关键依赖版本，并在仓库内跨分支互斥执行。日志区分首次奖励、今日观察记录和重复签到，GLaDOS 首次奖励不超过 2 分时提醒但不标记失败、不补签；Variable `GLADOS_LOW_REWARD_THRESHOLD` 可调整阈值，设为 `0` 关闭提醒。
 
-可选 Secret `GLADOS_PROXY_URL` 用于 GLaDOS 浏览器、登录 API 和后续查询；所有账号共用同一显式代理，故障不静默直连。浏览器模式留空时直连，不继承环境代理；旧 HTTP 方式保持原环境代理规则。不影响 Railgun、其他站点、Gmail IMAP 或通知。支持现有 HTTP/HTTPS 和无认证 SOCKS5 代理，包括已配置的 WARP 代理，但**不会安装或启用 WARP，也不保证提高积分**。代理必须可从实际运行器访问；配置和排障见 [`panels/README.md`](panels/README.md)。
+可选 Secret `GLADOS_PROXY_URL` 用于 GLaDOS 浏览器、登录 API 和后续查询；所有账号共用同一显式代理，故障不静默直连。浏览器模式留空时直连，不继承环境代理；旧 HTTP 方式保持原环境代理规则。不影响 Railgun、其他站点、邮箱 IMAP 或通知。支持现有 HTTP/HTTPS 和无认证 SOCKS5 代理，包括已配置的 WARP 代理，但**不会安装或启用 WARP，也不保证提高积分**。代理必须可从实际运行器访问；配置和排障见 [`panels/README.md`](panels/README.md)。
 
 ## Secrets 清单（账号类）
 
 | 名称 | 用途 |
 |---|---|
 | `GLADOS_ACCOUNTS_JSON` | GLaDOS 账号 JSON 数组（email + cookie） |
-| `GLADOS_GMAIL_ADDRESS` | 可选：统一接收验证码邮件的 Gmail，三项须一起配置 |
+| `GLADOS_QQ_ADDRESS` | 可选：专用中转 QQ 邮箱；与 QQ 授权码、缓存密钥一起配置 |
+| `GLADOS_QQ_AUTH_CODE` | 可选：中转 QQ 邮箱的 IMAP 授权码，不是 QQ 登录密码 |
+| `GLADOS_GMAIL_ADDRESS` | 兼容已有 Gmail 接码；与 Gmail 应用密码、缓存密钥一起配置 |
 | `GLADOS_GMAIL_APP_PASSWORD` | 可选：上述 Gmail 的应用专用密码，不是登录密码 |
 | `GLADOS_COOKIE_STORE_KEY` | 可选：固定 Fernet 加密密钥，用于跨次运行复用会话 |
 | `RAILGUN_ACCOUNTS_JSON` | Railgun 账号 JSON 数组（email + cookie） |
