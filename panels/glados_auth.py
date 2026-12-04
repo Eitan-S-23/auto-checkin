@@ -233,7 +233,8 @@ def verification_code(raw, target, requested_at, senders):
         # Match the labeled value, not unrelated dates, expiry times or IDs.
         # Preserve leading zeroes; length is variable with only an input-size cap.
         labeled = re.findall(r"(?<![A-Za-z0-9_])(?:codes?|验证码|访问码)(?:\s+is)?\s*[:：]?\s*"
-                             r"([0-9]+(?:\s*(?:[,，/]|and\b|or\b|或|和)\s*[0-9]+)*)(?![A-Za-z0-9_])",
+                             r"([0-9]+(?:\s*(?:[,，/]|and\b|or\b|或|和)\s*[0-9]+)*)"
+                             r"(?![A-Za-z0-9_]|[.-][0-9]|\s+[0-9])",
                              content, re.I)
         codes = {value for group in labeled for value in re.findall(r"[0-9]+", group)}
         if any(not MAIL_CODE.fullmatch(value) for value in codes):

@@ -200,7 +200,8 @@ class EmailParsingTestCase(unittest.TestCase):
 
     def test_codes_still_require_a_label_and_no_ambiguity(self):
         for text in ("Reference 12345", "Code 12345 or 54321", "Code 12345 and code 654321",
-                     "Code abc12345", "Code 12345abc", "Code " + "9" * 129):
+                     "Code abc12345", "Code 12345abc", "Code " + "9" * 129,
+                     "Code 12.34", "Code 12-34", "Code 12 34"):
             with self.subTest(text=text):
                 self.assertIsNone(self.parse(self.message(text=text)))
         self.assertEqual(self.parse(self.message(text="Code 123456; reference 54321")), "123456")
