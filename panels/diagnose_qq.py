@@ -18,10 +18,14 @@ for domain in ("railgun.info", "glados.cloud"):
             url = urljoin(origin, source)
             if urlsplit(url).scheme != "https":
                 continue
-            script = requests.get(url, impersonate="chrome124", timeout=20).text
-            for marker in ("/api/authorization", "/api/login"):
+            if "app.bundle.js" not in url:
+                continue
+            fetched = requests.get(url, impersonate="chrome124", timeout=20)
+            script = fetched.text
+            print("DIAG bundle", domain, "HTTP", fetched.status_code, "bytes", len(script), flush=True)
+            for marker in ("authorization", "mailcode", "site:", '"site"'):
                 index = script.find(marker)
                 if index >= 0:
-                    print("DIAG public protocol", domain, marker, script[max(0,index-120):index+400], flush=True)
+                    print("DIAG public protocol", domain, marker, script[max(0,index-200):index+600], flush=True)
     except Exception as error:
         print("DIAG public fetch failed", domain, type(error).__name__, flush=True)
